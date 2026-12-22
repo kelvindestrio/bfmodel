@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write          # needed to publish a release for each version
+
 jobs:
   build:
     runs-on: windows-latest
@@ -46,6 +49,27 @@ jobs:
           $p = Start-Process -FilePath "dist\BlastFurnaceModel.exe" -ArgumentList "--selftest" -Wait -PassThru
           if (Test-Path "selftest.log") { Get-Content "selftest.log" }
           if ($p.ExitCode -ne 0) { Write-Error "Self-test failed (exit code $($p.ExitCode))"; exit 1 }
+
+      - name: Publish a release for this version (one release per APP_VERSION; older versions stay)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Select-String -Path bfcase.py -Pattern 'APP_VERSION = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "v$v"
+          python release_notes.py $v | Out-File -Encoding utf8 notes.md
+          Copy-Item dist\BlastFurnaceModel.exe "BlastFurnaceModel_v$v.exe"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists: replacing its program with this build (same version, small fix)"
+            gh release upload $tag "BlastFurnaceModel_v$v.exe" --clobber
+            gh release edit $tag --notes-file notes.md
+          } else {
+            Write-Host "New version: creating release $tag"
+            gh release create $tag "BlastFurnaceModel_v$v.exe" README.md CHANGELOG.md --title "Blast Furnace Model $v" --notes-file notes.md --target $env:GITHUB_SHA
+          }
+          $global:LASTEXITCODE = 0
 
       - name: Add the user guide
         shell: pwsh
