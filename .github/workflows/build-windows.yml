@@ -1,0 +1,80 @@
+name: Build Windows program
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the libraries
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Check the model, Analyse 1967 (B.F. A must give T0 = 593.7 K)
+        run: python -c "import bfmodel as m; r = m.solve(m.make_parameters('A', '1967'), 'analyse', verbose=False); t = float(r['T'][0]); print('T0 =', round(t, 1), 'K after', len(r['history']), 'sweeps'); assert abs(t - 593.7) < 1.0"
+
+      - name: Check the model, Analyse 1970a (B.F. A, T0 about 576 K)
+        run: python -c "import bfmodel as m; r = m.solve(m.make_parameters('A', '1970a'), 'analyse', verbose=False); t = float(r['T'][0]); print('T0 =', round(t, 1), 'K after', len(r['history']), 'sweeps'); assert abs(t - 575.5) < 3.0"
+
+      - name: Check the model, Estimate 1970b (B.F. A, pig iron about 129.5 t/hr)
+        run: python -c "import bfmodel as m; r = m.solve(m.make_parameters('A', '1970b'), 'estimate', verbose=True); w = r['mb']['Wp'] / 1e3; print('pig iron =', round(w, 1), 't/hr'); assert r['outer_converged'] and abs(w - 129.5) < 2.5"
+
+      - name: Build BlastFurnaceModel.exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed --onefile --name BlastFurnaceModel
+          --hidden-import openpyxl --collect-submodules scipy.integrate
+          --exclude-module tkinter --exclude-module PyQt5 --exclude-module PyQt6
+          app.py
+
+      - name: Self-test the finished program
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process -FilePath "dist\BlastFurnaceModel.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if (Test-Path "selftest.log") { Get-Content "selftest.log" }
+          if ($p.ExitCode -ne 0) { Write-Error "Self-test failed (exit code $($p.ExitCode))"; exit 1 }
+
+      - name: Add the user guide
+        shell: pwsh
+        run: Copy-Item README.md dist\README.md
+
+      - name: Upload the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlastFurnaceModel-windows
+          path: dist
+          retention-days: 30
+
+      - name: Download the libraries for offline use (Python 3.12, 64-bit Windows)
+        run: python -m pip download -d wheels -r requirements.txt
+
+      - name: Upload the offline libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-wheels-python3.12
+          path: wheels
+          retention-days: 30
+
+      - name: Check that the program also runs with PyQt5 (as in Anaconda), without PySide6
+        continue-on-error: true
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip uninstall -y PySide6 PySide6_Essentials PySide6_Addons shiboken6
+          python -m pip install PyQt5
+          python app.py --selftest
+          if (Test-Path "selftest.log") { Get-Content "selftest.log" }
