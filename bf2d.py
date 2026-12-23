@@ -227,12 +227,15 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
 def ring_table(res):
     """One row per ring: radius, ore share, gas share, top gas, melting height, reduction at the tuyere."""
     rows = []
+    import bfplots
+    soft, m1, m2, ts = bfplots.cohesive_bounds(res)
     for k, r in enumerate(res["rings"]):
         s = m.summary(r)
         rows.append({"ring": k + 1, "r/R (middle)": res["r_mid"][k], "ore share (× mean)": res["ore_factor"][k],
                      "gas share": res["gas_share"][k], "top gas T (K)": s["top gas temperature T0 (K)"],
                      "CO utilisation (%)": 100 * s["CO utilisation y0/(x0+y0)"],
-                     "melting starts at z (m)": s["melting starts at z (m)"],
+                     f"softening ({ts:.0f} K) at z (m)": soft[k],
+                     "melting starts at z (m)": s["melting starts at z (m)"], "melting ends at z (m)": m2[k],
                      "f_s at tuyere": s["f_s at the tuyere"], "pressure drop (kgf/m2)": s["pressure drop top->tuyere (kgf/m2)"],
                      "pig iron (t/hr)": r["mb"]["Wp"] / 1e3})
     return rows
@@ -250,6 +253,7 @@ def kpis(res):
             ("Top gas T (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),
             ("CO utilisation (mixed)", f"{100 * y0 / (x0 + y0):.1f} %"),
             ("Top gas T centre → wall", " / ".join(f"{r['top gas T (K)']:.0f}" for r in rt) + " K"),
+            ("Cohesive zone top (softening) centre → wall", " / ".join(f"{v:.1f}" for v in [list(r.values())[6] for r in rt]) + " m"),
             ("Melting starts centre → wall", " / ".join(f"{r['melting starts at z (m)']:.1f}" for r in rt) + " m"),
             ("Gas share centre → wall", " / ".join(f"{100 * r['gas share']:.0f}" for r in rt) + " %"),
             ("Pressure drop", f"{np.mean([r['pressure drop (kgf/m2)'] for r in rt]):.0f} kgf/m²"),

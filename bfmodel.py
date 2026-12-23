@@ -167,8 +167,9 @@ def _base_parameters(furnace="A"):
              Q_hearth=2.0e6,          # kcal/hr heat lost through hearth walls and bottom           [ASSUMED]
              hearth_depth=3.0,        # m tuyeres -> hearth bottom (drawing only, mixed pool)        [ASSUMED]
              liquid_level=1.5,        # m average liquid level above the bottom (drawing only)       [ASSUMED]
-             n_rings=4,               # 2-D: number of equal-area rings from the axis to the wall
+             n_rings=8,               # 2-D: number of equal-area rings from the axis to the wall
              oc_profile="uniform",    # 2-D: ore/coke along the radius: uniform, centre coke, wall coke
+             t_soften=1373.0,         # K solid temperature where the burden starts to soften (top of the cohesive zone, plots only)
              oc_strength=0.2)         # 2-D: how strong the profile is (0 = uniform, 0.5 = ore share 50 % lower/higher)
     # ---- 6. model switches (default = pure 1967) ----
     P.update(k2_A=2.99e13, k2_E=80000.0,        # solution-loss k2, Eq. 25  (Paper 4: 1e12, 59000)

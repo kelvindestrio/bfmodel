@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "4.1"
+APP_VERSION = "4.2"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -59,8 +59,10 @@ DUST_FIELD = ("dust_ratio", "Top dust (calculated from)", "kg per t charge", 1e3
 
 DIST_FIELDS = {
     "Burden distribution along the radius (2-D only)": [
-        ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 8, 1, "Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
+        ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 16, 1, "Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
         ("oc_strength", "Strength of the ore/coke profile", "%", 100, 0, 0, 60, 5, "How much the ore share of the centre and wall rings differs from the mean."),
+        ("t_soften", "Softening starts at (top of cohesive zone)", "K", 1, 0, 1073, 1673, 10,
+         "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
     ],
 }
 OC_PROFILES = {"Uniform": "uniform", "More coke in the centre": "centre coke", "More coke at the wall": "wall coke"}

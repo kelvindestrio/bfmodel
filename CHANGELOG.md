@@ -3,6 +3,13 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.2 (2026-12-23)
+- Finer 2-D: default 8 rings (up to 16); maps are interpolated smoothly between the rings.
+- Cohesive zone drawn as a zone, not a line: from the softening temperature (new input, default 1373 K) down to
+  the end of melting, on the maps and in a new zoom panel with solid-temperature isotherms.
+- New panel "cohesive zone boundaries" (softening, melting start, melting end along the radius); the ring table
+  and the 2-D summary list the cohesive zone top and the end of melting.
+
 ## 4.1 (2026-12-23)
 - Fixed: the 2-D model could not be started from the Run button.
 - 2-D is faster: the whole furnace is solved once as a 1-D first guess, then every ring starts from it.
