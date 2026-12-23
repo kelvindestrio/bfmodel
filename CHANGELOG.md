@@ -3,6 +3,11 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.5 (2026-12-23)
+- New result tab "Mass & Energy Balance": block diagrams of the carbon, iron, oxygen and energy balance of the whole
+  furnace (inputs in green on the left, outputs in red on the right, arrow width = share), with the closure, and a
+  table of every stream. Works for 1-D and 2-D runs; also written to the Excel export.
+
 ## 4.4 (2026-12-23)
 - 2-D fix: the wall heat loss is now shared by the rings within a fixed wall layer (new input, default 1 m), not
   put into the outermost ring only. Before, the result near the wall depended on the number of rings (with 16

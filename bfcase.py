@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "4.4"
+APP_VERSION = "4.5"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -457,6 +457,12 @@ def export_excel(path, case, res):
         if res.get("hearth"):
             import bfhearth
             pd.DataFrame(bfhearth.hearth_table(res["hearth"]), columns=["hearth result", "value"]).to_excel(xw, sheet_name="Hearth", index=False)
+        try:
+            import bfbalance
+            pd.DataFrame(bfbalance.balance_rows(res), columns=["balance", "in/out", "stream", "value", "unit", "% of input"]).to_excel(
+                xw, sheet_name="Mass & energy balance", index=False)
+        except Exception:
+            pass
         if res.get("dim") == "2D":
             import bf2d
             pd.DataFrame(bf2d.ring_table(res)).to_excel(xw, sheet_name="Rings (2-D)", index=False)

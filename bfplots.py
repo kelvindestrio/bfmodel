@@ -641,3 +641,58 @@ def plot_schematic(fig, P, res=None, dim="1D"):
     ax.set_xlim(xl - 0.6, xr + 12.5); ax.set_ylim(H + hd + 4.2, -13.2); ax.set_aspect("equal")
     ax.text(xl, -12.6, f"Furnace and streams (to scale) · {('2-D ring model' if dim == '2D' else '1-D model')} · inputs left, outputs right",
             fontsize=9.5, fontweight="bold", color=ink, va="center")
+
+
+# ----------------------------------------------------------------------------- mass and energy balance diagrams
+def _balance_panel(ax, title, b, scale, unit, fmt):
+    """One balance drawn as in a block diagram: inputs (green) enter the IN box from the left, outputs (red) leave
+    the OUT box to the right; arrow width follows the share of the total."""
+    gin, rout = ("#3FBF6F", "#E5534B")
+    ax.set_xlim(0, 10); ax.set_ylim(0, 10); ax.axis("off")
+    ax.set_title(title, fontsize=10.5, fontweight="bold", color=TH["ink"], pad=4)
+    bx0, bxm, bx1, by0, by1 = 3.9, 5.0, 6.1, 2.2, 9.2
+    ax.add_patch(matplotlib.patches.FancyBboxPatch((bx0, by0), bxm - bx0, by1 - by0, boxstyle="round,pad=0.02,rounding_size=0.15",
+                                                   facecolor=TH["bg"], edgecolor=gin, lw=2.2))
+    ax.add_patch(matplotlib.patches.FancyBboxPatch((bxm, by0), bx1 - bxm, by1 - by0, boxstyle="round,pad=0.02,rounding_size=0.15",
+                                                   facecolor=TH["bg"], edgecolor=rout, lw=2.2))
+    ax.text((bx0 + bxm) / 2, by1 - 0.45, "IN", ha="center", fontsize=9, color=gin, fontweight="bold")
+    ax.text((bxm + bx1) / 2, by1 - 0.45, "OUT", ha="center", fontsize=9, color=rout, fontweight="bold")
+    ax.text((bx0 + bxm) / 2, (by0 + by1) / 2, fmt.format(b["total_in"] * scale), ha="center", va="center", fontsize=8.5,
+            color=TH["ink"], rotation=90)
+    ax.text((bxm + bx1) / 2, (by0 + by1) / 2, fmt.format(b["total_out"] * scale), ha="center", va="center", fontsize=8.5,
+            color=TH["ink"], rotation=90)
+    ok = abs(b["closure"]) < 5
+    ax.text(5.0, 1.45, f"total in {fmt.format(b['total_in'] * scale)} · out {fmt.format(b['total_out'] * scale)} {unit}",
+            ha="center", fontsize=8.3, color=TH["ink"])
+    ax.text(5.0, 0.75, f"closure (in − out)/in = {b['closure']:+.2f} %", ha="center", fontsize=9, fontweight="bold",
+            color=(gin if ok else rout))
+
+    def side(items, total, x_box, x_end, color, left):
+        items = [(nm, v) for nm, v in items if abs(v) > 1e-9 * total]
+        n = len(items); ys = np.linspace(by1 - 0.55, by0 + 0.35, n) if n > 1 else [(by0 + by1) / 2]
+        for (name, v), y in zip(items, ys):
+            share = max(v, 0) / total
+            lw = 1.0 + 9 * share
+            a, c = ((x_end, y), (x_box, y)) if left else ((x_box, y), (x_end, y))
+            ax.annotate("", c, a, arrowprops=dict(arrowstyle="-|>", color=color, lw=lw, mutation_scale=7 + 9 * share,
+                                                  shrinkA=0, shrinkB=0))
+            ax.text(x_end, y + 0.12, f"{name}: {fmt.format(v * scale)} ({100 * share:.1f} %)", ha="left" if left else "right",
+                    va="bottom", fontsize=7.5, color=TH["ink"])
+    side(b["inputs"], b["total_in"], bx0, 0.1, gin, True)
+    side(b["outputs"], b["total_in"], bx1, 9.9, rout, False)
+
+
+def plot_balance(fig, res):
+    """Carbon, iron, oxygen and energy balances of the whole furnace (block diagrams)."""
+    import bfbalance
+    fig.clear(); prep(fig)
+    B = bfbalance.balances(res)
+    spec = [("C", "Carbon balance (t/hr)", 1e-3, "t/hr", "{:.2f}"), ("Fe", "Iron balance (t/hr)", 1e-3, "t/hr", "{:.2f}"),
+            ("O", "Oxygen balance (t/hr, oxygen that moves)", 1e-3, "t/hr", "{:.2f}"),
+            ("Energy", "Energy balance (10⁶ kcal/hr)", 1e-6, "10⁶ kcal/hr", "{:.1f}")]
+    for i, (key, title, sc, unit, fmt) in enumerate(spec):
+        ax = fig.add_axes([0.01 + 0.5 * (i % 2), 0.49 - 0.475 * (i // 2), 0.48, 0.45])
+        _balance_panel(ax, title, B[key], sc, unit, fmt)
+    dim = "2-D, all rings" if res.get("dim") == "2D" else "1-D"
+    fig.suptitle(f"{res['P_used'].get('name', '')} [{res['P_used'].get('model', '1967')} · {dim}]: mass and energy balance of the "
+                 f"whole furnace (green = in, red = out)", fontweight="bold", fontsize=11, y=0.995)

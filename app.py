@@ -40,6 +40,7 @@ import bfcase as bc
 import bfplots as bp
 import bfhearth as bh
 import bf2d
+import bfbalance
 
 APP_NAME = "Blast Furnace Model"
 
@@ -887,6 +888,18 @@ class ResultPage(QWidget):
         self.hearth_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         hl.addWidget(card(self.hearth_table, "Hearth (liquid pool)"), 1); hl.addWidget(card(self.ring_table, "Rings of the 2-D model (1 = centre)"), 2)
         self.tabs.addTab(ht, "Hearth && Rings")
+        # mass and energy balance: block diagrams (C, Fe, O, energy) + table
+        mb = QWidget(); ml = QVBoxLayout(mb); ml.setContentsMargins(0, 0, 0, 0)
+        sp = QSplitter(Qt.Vertical)
+        bp_panel = PlotPanel(figsize=(14, 12)); self.plots["Mass && Energy Balance"] = (bp_panel, bp.plot_balance)
+        self.bal_table = QTableWidget(0, 6)
+        self.bal_table.setHorizontalHeaderLabels(["Balance", "In / out", "Stream", "Value", "Unit", "% of input"])
+        self.bal_table.verticalHeader().setVisible(False); self.bal_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.bal_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        sp.addWidget(bp_panel); sp.addWidget(card(self.bal_table, "Balance table (whole furnace)"))
+        sp.setStretchFactor(0, 3); sp.setStretchFactor(1, 2)
+        ml.addWidget(sp)
+        self.tabs.addTab(mb, "Mass && Energy Balance")
         # compare
         cmpw = QWidget(); cl = QHBoxLayout(cmpw)
         self.cmp_list = QListWidget(); self.cmp_list.setMaximumWidth(320); self.cmp_list.itemChanged.connect(self.draw_compare)
@@ -980,6 +993,20 @@ class ResultPage(QWidget):
         for i, (a, b) in enumerate(rows):
             self.hearth_table.setItem(i, 0, QTableWidgetItem(a)); it = QTableWidgetItem(b)
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter); self.hearth_table.setItem(i, 1, it)
+        try:
+            brows = bfbalance.balance_rows(res)
+        except Exception as e:
+            brows = [("error", "", str(e), float("nan"), "", float("nan"))]
+        self.bal_table.setRowCount(len(brows))
+        for i, (bal, d, name, v, unit, pct) in enumerate(brows):
+            cells = [bal, d, name, "" if v != v else (f"{v:+.2f}" if d == "closure" else f"{v:.2f}"), unit,
+                     "" if pct != pct else f"{pct:.1f}"]
+            for j, c in enumerate(cells):
+                it = QTableWidgetItem(c)
+                if j in (3, 5): it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if d in ("total in", "total out", "closure"):
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                self.bal_table.setItem(i, j, it)
         rt = bf2d.ring_table(res) if res.get("dim") == "2D" else []
         cols = list(rt[0].keys()) if rt else ["1-D run: no rings"]
         self.ring_table.setColumnCount(len(cols)); self.ring_table.setRowCount(len(rt)); self.ring_table.setHorizontalHeaderLabels(cols)

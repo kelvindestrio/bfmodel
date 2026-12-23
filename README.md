@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.4 (desktop program)
+# Blast Furnace Model 4.5 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -71,7 +71,7 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
 
 **Result tabs**: Summary, Temperatures & Gas, Flow & Pressure, Reactions, Burden, All-in-One, Furnace Maps,
 **2-D Rings** (r–z maps, cohesive zone shape, top gas along the radius, gas share per ring), **Furnace & Streams**,
-Balance Check, **Hearth & Rings** (tables), Compare. **Export to Excel** also writes the hearth and the rings.
+Balance Check, **Hearth & Rings** (tables), **Mass & Energy Balance** (C, Fe, O and energy diagrams + table), Compare. **Export to Excel** also writes the hearth and the rings.
 
 Run time (B.F. A): 1-D with hearth about 1–2 minutes; 2-D with 4 rings about 8–10 minutes (each ring is a full column
 and the blast split is repeated until all rings have the same pressure drop, usually 3 times).
