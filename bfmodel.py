@@ -326,6 +326,7 @@ def raceway_conditions(P, t_c=1800.0):
     H2O = blast * P["Vb"] / 18000.0
     C_oil, H2_oil = P["W_oil"] * P["beta_C_oil"] / M["C"], P["W_oil"] * P["beta_H_oil"] / M["H2"]
     CO, H2 = 2 * O2 + H2O, H2O + H2_oil
+    CO += P.get("hearth_CO", 0.0)          # CO made in the hearth (last FeO, Si, Mn reduced by coke) rises with the bosh gas
     n = CO + H2 + N2
     # ---- theoretical flame temperature, Eq. 91 (coefficients per kmol N2) ----
     Ob, bH, bC, Vb_kg = P["Ob"], P["beta_H_oil"], P["beta_C_oil"], P["Vb"] / 1000.0
@@ -877,7 +878,8 @@ def carbon_needed(res):
     C_raceway = 2 * O2 + H2O - P["W_oil"] * P["beta_C_oil"] / M["C"]                  # kmol C/hr from coke at the tuyeres
     C_zone = integrate(res, res["R2"] + res["R3"] + res["R6"] + 2 * res["R8"])
     C_pig = res["mb"]["Wp"] * P["pig"]["C"] / M["C"]; C_dust = P["W_dust"] * P["dust"]["C"] / M["C"]
-    return (C_raceway + C_zone + C_pig + C_dust) * M["C"] / P["coke"]["C"]
+    C_hearth = P.get("hearth_CO", 0.0)                                                # C used by the hearth reactions
+    return (C_raceway + C_zone + C_pig + C_dust + C_hearth) * M["C"] / P["coke"]["C"]
 
 def reduction_residual(res, fs_target=0.995):
     """fs_target - f_s at the tuyere: > 0 too much ore (not reduced enough), < 0 room for more ore."""

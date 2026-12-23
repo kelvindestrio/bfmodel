@@ -99,7 +99,8 @@ def solve_hearth(res_or_inflow, verbose=False, **kw):
     Si, Mn, C, Q = heats(T)
     Fe = 100 - C - Si - Mn
     slag = dict(SiO2=(f["SiO2_kg"] - Si / 100 * Wp * rSi), MnO=(f["MnO_kg"] - Mn / 100 * Wp * rMn))
-    out = dict(T_hm=T, T_slag=T + p["dT_slag"], C=C, Si=Si, Mn=Mn, Fe=Fe, t_in=f["t_in"], T_rw=f["T_rw"],
+    CO = f["nFe_FeO"] + 2 * max(Si / 100 * Wp - f["Si_shaft_kg"], 0.0) / M["Si"] + Mn / 100 * Wp / M["Mn"]   # kmol/hr
+    out = dict(T_hm=T, T_slag=T + p["dT_slag"], C=C, Si=Si, Mn=Mn, Fe=Fe, t_in=f["t_in"], T_rw=f["T_rw"], CO_kmol=CO,
                heat=Q, heat_gained=Q_rw, Wp=Wp, Ws=Ws, slag_SiO2_pct=100 * slag["SiO2"] / Ws, slag_MnO_pct=100 * slag["MnO"] / Ws)
     if verbose:
         print(f"  hearth: liquid in {f['t_in']:.0f} K -> hot metal {T:.0f} K, slag {T + p['dT_slag']:.0f} K; "
@@ -122,10 +123,11 @@ def hearth_table(h):
     return rows
 
 
-def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=3, tol=0.02, verbose=False, **solver):
+def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=4, tol=0.02, verbose=False, **solver):
     """1-D shaft model + hearth pool, with the outer loop on the hot metal composition used by the overall balance."""
     import bfmodel as m
     P = dict(P); res = init; h = None
+    solver = dict(solver); solver.setdefault("verbose", verbose)
     for it in range(max_outer):
         res = m.solve(P, mode=mode, init=res, **solver)
         if res.get("stopped") or not P.get("hearth", True):
@@ -133,7 +135,11 @@ def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=3, tol=0.02, ve
         h = solve_hearth(res, Q_hearth=P.get("Q_hearth"), verbose=verbose)
         new = pig_from_hearth(h)
         change = max(abs(new[k] - P["pig"][k]) * 100 for k in new)
+        dCO = abs(h["CO_kmol"] - P.get("hearth_CO", 0.0)) / max(h["CO_kmol"], 1.0)
         P["pig"] = dict(P["pig"], **new); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
+        P["hearth_CO"] = h["CO_kmol"]
+        if dCO > 0.05:
+            change = max(change, 1.0)                  # the hearth gas changed: solve the shaft again
         if mode == "estimate":                      # keep the charge found as the start of the next step
             solver["ore_scale"] = res["P_used"]["W_ore"] / P["ref"]["W_ore"]; solver["W_coke"] = res["P_used"]["W_coke"]
         if change < tol:

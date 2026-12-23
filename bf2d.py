@@ -73,6 +73,7 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     Q["dp"] = 1.0 / ((vo / d_ore_P + vc / P["dc"]) / s)
     # blast and oil
     Q["Fb"] = P["Fb"] * gas_share[k]; Q["W_oil"] = P["W_oil"] * gas_share[k]
+    Q["hearth_CO"] = P.get("hearth_CO", 0.0) * gas_share[k]         # hearth gas rises with the blast of each ring
     # geometry: same shape, area x a
     geo = dict(P["geo"])
     for kk in ("D_throat", "D_belly", "D_hearth"):
@@ -209,6 +210,7 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
             if P.get("hearth", True):
                 h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
                 P["pig"] = dict(P["pig"], **bh.pig_from_hearth(h)); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
+                P["hearth_CO"] = h["CO_kmol"]
             if final:
                 break
             if err < tol_dp or step >= max_split - 2:
@@ -230,6 +232,25 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
                split_converged=bool(hist and hist[-1]["err"] < 2 * tol_dp), seconds_total=time.time() - tic, mode="analyse")
     if h is not None:
         res["hearth"] = h
+    return res
+
+
+def solve_2d_estimate(P, callback=None, verbose=True, **solver):
+    """Estimate mode for 2-D: the charge (ore and coke) is found with the 1-D model + hearth (closes the carbon balance
+    and reduces the ore), then the rings are solved with that charge."""
+    import bfhearth
+    s1 = {k: v for k, v in solver.items() if k not in ("workers", "max_split", "tol_dp", "n", "profile", "strength", "init")}
+    cb1 = None
+    if callback is not None:
+        def cb1(it, Z, prof, row):
+            return callback(dict(ring=-1, n=0, step=-1, it=it, Z=Z, prof=prof, row=row))
+    r1 = bfhearth.solve_1d_with_hearth(P, mode="estimate", callback=cb1, verbose=False, **s1)
+    if r1.get("stopped"):
+        raise RuntimeError("Stopped by the user during the charge search (no 2-D result yet).")
+    P2 = dict(r1["P_used"])
+    res = solve_2d(P2, callback=callback, verbose=verbose, init=r1, **solver)
+    res.update(mode="estimate", estimate_1d=dict(W_ore=P2["W_ore"], W_coke=P2["W_coke"], outer=r1.get("outer")),
+               outer=r1.get("outer"))
     return res
 
 
@@ -257,8 +278,10 @@ def kpis(res):
     T0 = sum(f * r["T"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     x0 = sum(f * r["x"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     y0 = sum(f * r["y"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
-    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · analyse"),
+    mode = "estimate (charge from 1-D)" if res.get("mode") == "estimate" else "analyse"
+    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · {mode}"),
             ("Pig iron rate (all rings)", f"{Wp / 1e3:.1f} t/hr"),
+            ("Ore / coke charge", f"{res['P_used']['W_ore'] / 1e3:.1f} / {res['P_used']['W_coke'] / 1e3:.1f} t/hr"),
             ("Top gas T (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),
             ("CO utilisation (mixed)", f"{100 * y0 / (x0 + y0):.1f} %"),
             ("Top gas T centre → wall", " / ".join(f"{r['top gas T (K)']:.0f}" for r in rt) + " K"),

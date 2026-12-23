@@ -230,7 +230,10 @@ class SolverWorker(QObject):
                     return cb(d["it"], d["Z"], d["prof"], d["row"])
                 o2 = dict(opts); o2["callback"] = cb2
                 init = self.init if (self.init is not None and self.init.get("dim") == "2D") else None
-                res = bf2d.solve_2d(self.P, init=init, **o2)
+                if self.mode == "estimate":
+                    res = bf2d.solve_2d_estimate(self.P, **o2)
+                else:
+                    res = bf2d.solve_2d(self.P, init=init, **o2)
                 self.finished.emit(res); return
             init1 = self.init if (self.init is None or self.init.get("dim") != "2D") else None
             if self.P.get("hearth", True):
@@ -1291,8 +1294,7 @@ class MainWindow(QMainWindow):
         init = self.runs[-1][2] if (solver.get("warm_start", True) and self.runs) else None
         mode = self.case.get("mode", "analyse"); dim = self.case.get("dim", "1D")
         if dim == "2D" and mode == "estimate":
-            QMessageBox.information(self, APP_NAME, "The 2-D model runs in Analyse mode (charge given). The run uses Analyse.")
-            mode = "analyse"
+            self.status.setText("2-D Estimate: the charge is found with the 1-D model + hearth first, then the rings are solved.")
         self.run_case = copy.deepcopy(self.case)
         self.progress.start(self.case["name"], P, solver, init is not None, mode); self.go(1)
         if dim == "2D":

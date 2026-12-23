@@ -643,56 +643,101 @@ def plot_schematic(fig, P, res=None, dim="1D"):
             fontsize=9.5, fontweight="bold", color=ink, va="center")
 
 
-# ----------------------------------------------------------------------------- mass and energy balance diagrams
-def _balance_panel(ax, title, b, scale, unit, fmt):
-    """One balance drawn as in a block diagram: inputs (green) enter the IN box from the left, outputs (red) leave
-    the OUT box to the right; arrow width follows the share of the total."""
-    gin, rout = ("#3FBF6F", "#E5534B")
-    ax.set_xlim(0, 10); ax.set_ylim(0, 10); ax.axis("off")
-    ax.set_title(title, fontsize=10.5, fontweight="bold", color=TH["ink"], pad=4)
-    bx0, bxm, bx1, by0, by1 = 3.9, 5.0, 6.1, 2.2, 9.2
-    ax.add_patch(matplotlib.patches.FancyBboxPatch((bx0, by0), bxm - bx0, by1 - by0, boxstyle="round,pad=0.02,rounding_size=0.15",
-                                                   facecolor=TH["bg"], edgecolor=gin, lw=2.2))
-    ax.add_patch(matplotlib.patches.FancyBboxPatch((bxm, by0), bx1 - bxm, by1 - by0, boxstyle="round,pad=0.02,rounding_size=0.15",
-                                                   facecolor=TH["bg"], edgecolor=rout, lw=2.2))
-    ax.text((bx0 + bxm) / 2, by1 - 0.45, "IN", ha="center", fontsize=9, color=gin, fontweight="bold")
-    ax.text((bxm + bx1) / 2, by1 - 0.45, "OUT", ha="center", fontsize=9, color=rout, fontweight="bold")
-    ax.text((bx0 + bxm) / 2, (by0 + by1) / 2, fmt.format(b["total_in"] * scale), ha="center", va="center", fontsize=8.5,
-            color=TH["ink"], rotation=90)
-    ax.text((bxm + bx1) / 2, (by0 + by1) / 2, fmt.format(b["total_out"] * scale), ha="center", va="center", fontsize=8.5,
-            color=TH["ink"], rotation=90)
-    ok = abs(b["closure"]) < 5
-    ax.text(5.0, 1.45, f"total in {fmt.format(b['total_in'] * scale)} · out {fmt.format(b['total_out'] * scale)} {unit}",
-            ha="center", fontsize=8.3, color=TH["ink"])
-    ax.text(5.0, 0.75, f"closure (in − out)/in = {b['closure']:+.2f} %", ha="center", fontsize=9, fontweight="bold",
-            color=(gin if ok else rout))
+# ----------------------------------------------------------------------------- mass and energy balance (Sankey)
+IN_COLS = ["#1B9E77", "#2CB67D", "#66C2A5", "#0E7C66", "#7FD1AE", "#3AA6A0", "#A6DBA0"]
+OUT_COLS = ["#D7301F", "#F46D43", "#FDAE61", "#B2182B", "#E7845C", "#C94F7C", "#F7B386", "#9E3D22", "#EF8A62", "#D6604D"]
 
-    def side(items, total, x_box, x_end, color, left):
-        items = [(nm, v) for nm, v in items if abs(v) > 1e-9 * total]
-        n = len(items); ys = np.linspace(by1 - 0.55, by0 + 0.35, n) if n > 1 else [(by0 + by1) / 2]
-        for (name, v), y in zip(items, ys):
-            share = max(v, 0) / total
-            lw = 1.0 + 9 * share
-            a, c = ((x_end, y), (x_box, y)) if left else ((x_box, y), (x_end, y))
-            ax.annotate("", c, a, arrowprops=dict(arrowstyle="-|>", color=color, lw=lw, mutation_scale=7 + 9 * share,
-                                                  shrinkA=0, shrinkB=0))
-            ax.text(x_end, y + 0.12, f"{name}: {fmt.format(v * scale)} ({100 * share:.1f} %)", ha="left" if left else "right",
-                    va="bottom", fontsize=7.5, color=TH["ink"])
-    side(b["inputs"], b["total_in"], bx0, 0.1, gin, True)
-    side(b["outputs"], b["total_in"], bx1, 9.9, rout, False)
+
+def _band(ax, x0, y0a, y0b, x1, y1a, y1b, color, alpha=0.78):
+    """A smooth band from the vertical segment (x0, y0a..y0b) to (x1, y1a..y1b)."""
+    t = np.linspace(0, 1, 60); sm = t * t * (3 - 2 * t)
+    x = x0 + (x1 - x0) * t
+    top = y0a + (y1a - y0a) * sm; bot = y0b + (y1b - y0b) * sm
+    ax.fill(np.concatenate([x, x[::-1]]), np.concatenate([top, bot[::-1]]), color=color, alpha=alpha, lw=0, zorder=2)
+
+
+def _slots(heights, y_top, y_bot, min_slot):
+    """Centres of the label slots on one side (each at least min_slot high), from top to bottom."""
+    slot = [max(h, min_slot) for h in heights]
+    free = (y_top - y_bot) - sum(slot)
+    gap = free / max(len(slot) - 1, 1) if free > 0 else 0.0
+    if free < 0:                                           # squeeze if needed
+        f = (y_top - y_bot) / sum(slot); slot = [x * f for x in slot]; gap = 0.0
+    ys, y = [], y_top
+    for sl in slot:
+        ys.append(y - sl / 2); y -= sl + gap
+    return ys
+
+
+def _sankey_panel(ax, title, b, scale, unit, fmt):
+    ax.set_xlim(0, 1); ax.set_ylim(0, 1); ax.axis("off")
+    ins = [(n, v) for n, v in b["inputs"] if v > 1e-9 * b["total_in"]]
+    outs = [(n, v) for n, v in b["outputs"] if v > 1e-9 * b["total_in"]]
+    def merge(items):
+        if len(items) <= 7:
+            return items
+        small = [(n, v) for n, v in items if v < 0.02 * b["total_in"]]
+        big = [(n, v) for n, v in items if v >= 0.02 * b["total_in"]]
+        return big + ([(f"others ({len(small)} < 2 %)", sum(v for _, v in small))] if small else [])
+    ins, outs = merge(ins), merge(outs)
+    diff = b["total_in"] - b["total_out"]
+    if abs(diff) < 5e-4 * b["total_in"]:
+        diff = 0.0
+    tot = max(b["total_in"], b["total_out"]); k = 0.66 / tot
+    xL, xN0, xN1, xR = 0.24, 0.44, 0.56, 0.76
+    yc = 0.50; nh = tot * k; ny0, ny1 = yc - nh / 2, yc + nh / 2
+    gap_col = TH["muted"]
+    if diff > 0:
+        outs = outs + [("not closed", diff)]
+    elif diff < 0:
+        ins = ins + [("not closed", -diff)]
+    # node
+    ax.add_patch(matplotlib.patches.FancyBboxPatch((xN0, ny0), xN1 - xN0, nh, boxstyle="round,pad=0.004,rounding_size=0.01",
+                                                   facecolor=TH["ink"], edgecolor="none", zorder=3))
+    ax.text((xN0 + xN1) / 2, yc, "furnace", ha="center", va="center", rotation=90, color=TH["bg"], fontsize=9, fontweight="bold", zorder=4)
+
+    def side(items, left):
+        hs = [v * k for _, v in items]
+        ys = _slots(hs, 0.93, 0.07, 0.072)
+        y_node = ny1
+        for i, ((name, v), h, ysl) in enumerate(zip(items, hs, ys)):
+            col = gap_col if name == "not closed" else (IN_COLS if left else OUT_COLS)[i % (len(IN_COLS) if left else len(OUT_COLS))]
+            a0, a1 = ysl + h / 2, ysl - h / 2                     # outer end of the band
+            n0, n1 = y_node, y_node - h; y_node -= h               # stacked at the node
+            if left:
+                _band(ax, xL, a0, a1, xN0, n0, n1, col, 0.35 if name == "not closed" else 0.8)
+                ax.add_patch(matplotlib.patches.Rectangle((xL - 0.012, a1), 0.012, max(h, 0.002), color=col, lw=0, zorder=3))
+                xt, ha = xL - 0.02, "right"
+            else:
+                _band(ax, xN1, n0, n1, xR, a0, a1, col, 0.35 if name == "not closed" else 0.8)
+                ax.add_patch(matplotlib.patches.Rectangle((xR, a1), 0.012, max(h, 0.002), color=col, lw=0, zorder=3))
+                xt, ha = xR + 0.022, "left"
+            pct = 100 * v / b["total_in"]
+            ax.text(xt, ysl + 0.012, name, ha=ha, va="bottom", fontsize=8.2, color=TH["ink"],
+                    fontweight="bold" if name != "not closed" else "normal", style="italic" if name == "not closed" else "normal")
+            ax.text(xt, ysl - 0.004, f"{fmt.format(v * scale)} {unit} · {pct:.1f} %", ha=ha, va="top", fontsize=7.6, color=TH["muted"])
+    side(ins, True); side(outs, False)
+    ok = abs(b["closure"]) < 1.0
+    badge = "#2CB67D" if ok else ("#E0A100" if abs(b["closure"]) < 5 else "#D7301F")
+    ax.text(0.5, 1.0, title, ha="center", va="bottom", fontsize=11, fontweight="bold", color=TH["ink"])
+    ax.text(0.5, 0.975, f"in {fmt.format(b['total_in'] * scale)} · out {fmt.format(b['total_out'] * scale)} {unit} · "
+            f"closure {b['closure']:+.2f} %", ha="center", va="top", fontsize=8.6, color=TH["bg"], fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.3", facecolor=badge, edgecolor="none"))
 
 
 def plot_balance(fig, res):
-    """Carbon, iron, oxygen and energy balances of the whole furnace (block diagrams)."""
+    """Carbon, iron, oxygen and energy balances of the whole furnace as Sankey diagrams."""
     import bfbalance
     fig.clear(); prep(fig)
     B = bfbalance.balances(res)
-    spec = [("C", "Carbon balance (t/hr)", 1e-3, "t/hr", "{:.2f}"), ("Fe", "Iron balance (t/hr)", 1e-3, "t/hr", "{:.2f}"),
-            ("O", "Oxygen balance (t/hr, oxygen that moves)", 1e-3, "t/hr", "{:.2f}"),
-            ("Energy", "Energy balance (10⁶ kcal/hr)", 1e-6, "10⁶ kcal/hr", "{:.1f}")]
+    spec = [("C", "Carbon", 1e-3, "t/hr", "{:.2f}"), ("Fe", "Iron", 1e-3, "t/hr", "{:.2f}"),
+            ("O", "Oxygen (oxygen that moves)", 1e-3, "t/hr", "{:.2f}"), ("Energy", "Energy", 1e-6, "10⁶ kcal/hr", "{:.1f}")]
     for i, (key, title, sc, unit, fmt) in enumerate(spec):
-        ax = fig.add_axes([0.01 + 0.5 * (i % 2), 0.49 - 0.475 * (i // 2), 0.48, 0.45])
-        _balance_panel(ax, title, B[key], sc, unit, fmt)
-    dim = "2-D, all rings" if res.get("dim") == "2D" else "1-D"
-    fig.suptitle(f"{res['P_used'].get('name', '')} [{res['P_used'].get('model', '1967')} · {dim}]: mass and energy balance of the "
-                 f"whole furnace (green = in, red = out)", fontweight="bold", fontsize=11, y=0.995)
+        ax = fig.add_axes([0.01 + 0.5 * (i % 2), 0.505 - 0.475 * (i // 2), 0.48, 0.41])
+        _sankey_panel(ax, title, B[key], sc, unit, fmt)
+    P = res["P_used"]; dim = "2-D, all rings" if res.get("dim") == "2D" else "1-D"
+    mode = "Estimate (charge found)" if res.get("mode") == "estimate" else "Analyse (charge given)"
+    fig.suptitle(f"{P.get('name', '')} · {P.get('model', '1967')} · {dim} · {mode}: mass and energy balance of the whole furnace",
+                 fontweight="bold", fontsize=12, y=0.995)
+    fig.text(0.5, 0.962, "band width = size of the stream · green = in, red = out, grey = not closed (in − out) · "
+             "closure badge: green < 1 %, yellow < 5 %", ha="center", fontsize=8.8, color=TH["muted"])

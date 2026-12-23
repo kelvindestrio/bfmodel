@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.5 (desktop program)
+# Blast Furnace Model 4.6 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -53,7 +53,7 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
 | Choice | Options |
 |---|---|
 | **Model** | **1-D** (one column, values change with height) or **2-D** (rings from centre to wall) |
-| **Mode** | **Analyse** (charge given → what happens inside) or **Estimate** (charge found, 1-D only) |
+| **Mode** | **Analyse** (charge given → what happens inside) or **Estimate** (charge found; in 2-D the charge comes from the 1-D search) |
 | **Chemistry** | **1967**, **1970a** (+ water gas shift rate, silica reduction), **1970b** (+ gas pressure in the rates) |
 
 **Setup tabs** (in this order)

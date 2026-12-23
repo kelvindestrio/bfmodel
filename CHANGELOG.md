@@ -3,6 +3,13 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.6 (2026-12-23)
+- Physics fix: the CO made in the hearth (last FeO, Si and Mn reduced by coke) now rises with the bosh gas into the
+  shaft, and its carbon is part of the carbon the coke must supply (Estimate mode).
+- 2-D Estimate: the charge is found with the 1-D model + hearth, then the rings are solved with that charge.
+- Mass & Energy Balance tab redrawn as Sankey diagrams (band width = stream size, "not closed" shown in grey,
+  closure badge green < 1 %, yellow < 5 %); small energy items are grouped as "others".
+
 ## 4.5 (2026-12-23)
 - New result tab "Mass & Energy Balance": block diagrams of the carbon, iron, oxygen and energy balance of the whole
   furnace (inputs in green on the left, outputs in red on the right, arrow width = share), with the closure, and a
