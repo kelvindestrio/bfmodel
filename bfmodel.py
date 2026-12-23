@@ -169,6 +169,7 @@ def _base_parameters(furnace="A"):
              liquid_level=1.5,        # m average liquid level above the bottom (drawing only)       [ASSUMED]
              n_rings=8,               # 2-D: number of equal-area rings from the axis to the wall
              oc_profile="uniform",    # 2-D: ore/coke along the radius: uniform, centre coke, wall coke
+             wall_layer=1.0,          # m 2-D: the wall heat loss is spread over the rings within this distance of the wall
              t_soften=1373.0,         # K solid temperature where the burden starts to soften (top of the cohesive zone, plots only)
              oc_strength=0.2)         # 2-D: how strong the profile is (0 = uniform, 0.5 = ore share 50 % lower/higher)
     # ---- 6. model switches (default = pure 1967) ----

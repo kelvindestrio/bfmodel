@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.3 (desktop program)
+# Blast Furnace Model 4.4 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -90,7 +90,7 @@ Carbon is taken at saturation (4.87 % for B.F. A; measured 4.59 %).
 
 **2-D ring model** (`bf2d.py`). The furnace is cut into equal-area rings. Each ring is solved with the full 1-D model.
 The ore/coke ratio of each ring follows the chosen profile; the blast is shared so that every ring has the same
-pressure drop (coke-rich rings take more gas); only the wall ring loses heat to the wall; all liquids meet in one
+pressure drop (coke-rich rings take more gas); the wall heat loss is taken by the rings within 1 m of the wall; all liquids meet in one
 hearth. Example, B.F. A, 1970b, 4 rings, more coke in the centre (20 %): top gas 645 / 608 / 575 / 414 K from centre to
 wall, melting starts at 23.6 / 24.3 / 24.6 / 24.8 m (an inverted V), hot metal 1705 K.
 Simplification: no sideways gas flow inside the bed, and the solids move straight down.

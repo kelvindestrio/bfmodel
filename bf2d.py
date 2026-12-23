@@ -9,7 +9,7 @@ transfer, melting, pressure). What makes it 2-D:
   * gas distribution: the blast is shared between the rings so that every ring has the SAME pressure drop from the
     tuyeres to the top (all rings start from the same raceway pressure and end at the same top pressure). The ring
     with more coke (bigger particles, less resistance) gets more gas, as in a real furnace;
-  * wall heat loss: only the wall ring loses heat to the wall;
+  * wall heat loss: taken by the rings inside a wall layer of fixed thickness (input, default 1 m), by area;
   * results along the radius: top gas temperature and CO utilisation per ring, the height where melting starts in
     each ring (= the shape of the cohesive zone) and r-z maps;
   * one hearth below all rings: the liquids of all rings mix in the hearth pool (bfhearth.py).
@@ -38,6 +38,15 @@ def ore_factors(n, profile="uniform", strength=0.2):
         f = np.ones(n)
     f = np.clip(f, 0.05, None)
     return f / f.mean()                                             # equal areas -> plain mean
+
+
+def wall_share(P, k, n):
+    """Share of the wall heat loss taken by ring k: the loss is spread (by area) over a wall layer of fixed thickness
+    (P['wall_layer'] m at the belly), so the result does not depend on how many rings are used."""
+    rl = max(0.0, 1.0 - float(P.get("wall_layer", 1.0)) / (P["geo"]["D_belly"] / 2))
+    r_in, r_out = np.sqrt(k / n), np.sqrt((k + 1) / n)
+    overlap = max(0.0, r_out ** 2 - max(r_in, rl) ** 2)
+    return overlap / (1.0 - rl ** 2)
 
 
 def ring_parameters(P, k, n, ore_f, gas_share):
@@ -71,7 +80,7 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     Q["geo"] = m.complete_geometry(geo)
     Q["dust_ratio"] = P["dust_ratio"]
     Q = m.add_derived(Q)
-    Q["Qw"] = P["Qw"] if k == n - 1 else 1e-6                       # only the wall ring loses heat to the wall
+    Q["Qw"] = max(P["Qw"] * wall_share(P, k, n), 1e-6)              # wall loss: only rings inside the wall layer
     Q["ref"] = m.reference_charge(Q)
     Q["ring"] = k
     return Q

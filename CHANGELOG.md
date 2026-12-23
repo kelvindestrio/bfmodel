@@ -3,6 +3,12 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.4 (2026-12-23)
+- 2-D fix: the wall heat loss is now shared by the rings within a fixed wall layer (new input, default 1 m), not
+  put into the outermost ring only. Before, the result near the wall depended on the number of rings (with 16
+  rings the wall ring's top gas fell to 321 K). Now 4 and 16 rings agree within about 10 K and 0.3 m at the same
+  radius; the wall top gas is about 450 K.
+
 ## 4.3 (2026-12-23)
 - 2-D Rings tab: isotherms (every 100 K) on the gas and solid temperature maps, lines of equal ore reduction on
   the f_s map, and isotherms every 50 K in the cohesive zone zoom. Maps now in one row, radial plots below.
