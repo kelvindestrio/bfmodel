@@ -169,6 +169,10 @@ def _base_parameters(furnace="A"):
              liquid_level=1.5,        # m average liquid level above the bottom (drawing only)       [ASSUMED]
              n_rings=8,               # 2-D: number of equal-area rings from the axis to the wall
              oc_profile="uniform",    # 2-D: ore/coke along the radius: uniform, centre coke, wall coke
+             heat_method="paper",     # hot metal heat balance: "paper" (hearth pool, Muchi/Yagi) or "rist" (Rist lower zone)
+             T_R=1273.0,              # K Rist: temperature of the thermal reserve zone (top of the lower zone)
+             rist_wall_share=0.5,     # -  Rist: share of the shaft wall loss that is below the reserve zone
+             T_hm_target=1723.0,      # K Rist + Estimate: hot metal temperature that the charge must give
              wall_layer=1.0,          # m 2-D: the wall heat loss is spread over the rings within this distance of the wall
              t_soften=1373.0,         # K solid temperature where the burden starts to soften (top of the cohesive zone, plots only)
              oc_strength=0.2)         # 2-D: how strong the profile is (0 = uniform, 0.5 = ore share 50 % lower/higher)
@@ -886,7 +890,7 @@ def reduction_residual(res, fs_target=0.995):
     return fs_target - res["fs"][-1]
 
 def solve_productivity(P, ore_scale=1.0, W_coke=None, fs_target=None, tol_fs=1e-3, tol_C=1e-2, max_outer=20, verbose=True,
-                       callback=None, init=None, **solver):
+                       callback=None, init=None, residual=None, **solver):
     """Mode "estimate" (Yagi & Muchi 1970b, Section IV): find the ore and coke charge rates of a steady operation.
     Works with every model ("1967", "1970a", "1970b").
     Conditions at the tuyere:
@@ -907,7 +911,8 @@ def solve_productivity(P, ore_scale=1.0, W_coke=None, fs_target=None, tol_fs=1e-
     for k in range(max_outer):
         Q = set_charge(P, ore_scale, W_coke)
         res = solve_furnace(Q, init=res, callback=callback, **solver)
-        g = reduction_residual(res, fs_target); Wc_new = carbon_needed(res)
+        g = residual(res) if residual is not None else reduction_residual(res, fs_target)   # > 0: too much ore
+        Wc_new = carbon_needed(res)
         rows.append(dict(step=k, ore_scale=ore_scale, W_ore=Q["W_ore"], W_coke=W_coke, W_coke_needed=Wc_new, residual=g,
                          fs_tuyere=res["fs"][-1], Wp=res["mb"]["Wp"], T0=res["T"][0], sweeps=len(res["history"])))
         if verbose:

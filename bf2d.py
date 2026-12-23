@@ -208,7 +208,11 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
             prev = rings
             # hearth: hot metal from all rings -> pig composition for the overall balance of every ring
             if P.get("hearth", True):
-                h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
+                if P.get("heat_method", "paper") == "rist":
+                    tmp = composite(P, rings, a); tmp.update(dim="2D", rings=rings)
+                    h = bh.solve_hearth_rist(tmp)
+                else:
+                    h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
                 P["pig"] = dict(P["pig"], **bh.pig_from_hearth(h)); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
                 P["hearth_CO"] = h["CO_kmol"]
             if final:
@@ -247,7 +251,7 @@ def solve_2d_estimate(P, callback=None, verbose=True, **solver):
     r1 = bfhearth.solve_1d_with_hearth(P, mode="estimate", callback=cb1, verbose=False, **s1)
     if r1.get("stopped"):
         raise RuntimeError("Stopped by the user during the charge search (no 2-D result yet).")
-    P2 = dict(r1["P_used"])
+    P2 = dict(r1["P_used"]); P2["_estimate"] = True
     res = solve_2d(P2, callback=callback, verbose=verbose, init=r1, **solver)
     res.update(mode="estimate", estimate_1d=dict(W_ore=P2["W_ore"], W_coke=P2["W_coke"], outer=r1.get("outer")),
                outer=r1.get("outer"))
@@ -279,7 +283,8 @@ def kpis(res):
     x0 = sum(f * r["x"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     y0 = sum(f * r["y"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     mode = "estimate (charge from 1-D)" if res.get("mode") == "estimate" else "analyse"
-    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · {mode}"),
+    hm = "Rist" if res["P_used"].get("heat_method") == "rist" else "paper"
+    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · {mode} · heat balance: {hm}"),
             ("Pig iron rate (all rings)", f"{Wp / 1e3:.1f} t/hr"),
             ("Ore / coke charge", f"{res['P_used']['W_ore'] / 1e3:.1f} / {res['P_used']['W_coke'] / 1e3:.1f} t/hr"),
             ("Top gas T (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),

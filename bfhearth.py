@@ -82,7 +82,7 @@ def solve_hearth(res_or_inflow, verbose=False, **kw):
         C = c_saturation(T, Si, Mn)
         Q = {"hearth heat loss": p["Q_hearth"],
              "last FeO reduced": f["nFe_FeO"] * p["dH_FeO"] / KCAL,
-             "Si reduced": max(Si_kg - f["Si_shaft_kg"], 0.0) / M["Si"] * p["dH_Si"] / KCAL,
+             "Si reduced (− = Si re-oxidised)": (Si_kg - f["Si_shaft_kg"]) / M["Si"] * p["dH_Si"] / KCAL,
              "Mn reduced": Mn_kg / M["Mn"] * p["dH_Mn"] / KCAL,
              "C dissolved": C / 100 * Wp / M["C"] * p["dH_C"] / KCAL,
              "slag hotter than metal": Ws * p["cp_slag"] * p["dT_slag"]}
@@ -99,13 +99,66 @@ def solve_hearth(res_or_inflow, verbose=False, **kw):
     Si, Mn, C, Q = heats(T)
     Fe = 100 - C - Si - Mn
     slag = dict(SiO2=(f["SiO2_kg"] - Si / 100 * Wp * rSi), MnO=(f["MnO_kg"] - Mn / 100 * Wp * rMn))
-    CO = f["nFe_FeO"] + 2 * max(Si / 100 * Wp - f["Si_shaft_kg"], 0.0) / M["Si"] + Mn / 100 * Wp / M["Mn"]   # kmol/hr
+    CO = f["nFe_FeO"] + 2 * (Si / 100 * Wp - f["Si_shaft_kg"]) / M["Si"] + Mn / 100 * Wp / M["Mn"]   # kmol/hr
     out = dict(T_hm=T, T_slag=T + p["dT_slag"], C=C, Si=Si, Mn=Mn, Fe=Fe, t_in=f["t_in"], T_rw=f["T_rw"], CO_kmol=CO,
                heat=Q, heat_gained=Q_rw, Wp=Wp, Ws=Ws, slag_SiO2_pct=100 * slag["SiO2"] / Ws, slag_MnO_pct=100 * slag["MnO"] / Ws)
     if verbose:
         print(f"  hearth: liquid in {f['t_in']:.0f} K -> hot metal {T:.0f} K, slag {T + p['dT_slag']:.0f} K; "
               f"Fe {Fe:.2f}, C {C:.2f}, Si {Si:.2f}, Mn {Mn:.2f} wt %")
     return out
+
+
+# ----------------------------------------------------------------------------- Rist method for the hot metal
+def comp_at(f, T, **kw):
+    """Hot metal composition (wt %) at temperature T from the slag-metal partition of the pool."""
+    p = dict(DEFAULTS, **kw); Wp, Ws = f["Wp"], f["Ws"]
+    K = lambda dH: np.exp(-dH / (R * T))
+    Si_kg = _split(f["SiO2_kg"], p["eta_Si"] * K(p["dH_Si"]), Wp, Ws, M["SiO2"] / M["Si"])
+    Mn_kg = _split(f["MnO_kg"], p["eta_Mn"] * K(p["dH_Mn"]), Wp, Ws, M["MnO"] / M["Mn"])
+    Si, Mn = 100 * Si_kg / Wp, 100 * Mn_kg / Wp; C = c_saturation(T, Si, Mn)
+    return dict(T_hm=T, T_slag=T + p["dT_slag"], C=C, Si=Si, Mn=Mn, Fe=100 - C - Si - Mn)
+
+
+def _parts(res):
+    return res["rings"] if res.get("dim") == "2D" else [res]
+
+
+def rist_closure(res, T):
+    """Rist lower-zone heat closure (%) of a shaft result if the hot metal leaves at T."""
+    import bfrist
+    P = res["P_used"]; f = combine([inflow(r) for r in _parts(res)])
+    rr = dict(res); rr["hearth"] = comp_at(f, T)
+    return bfrist.rist(rr, T_R=P.get("T_R", 1273.0), wall_share_lower=P.get("rist_wall_share", 0.5))["heat_closure"]
+
+
+def solve_hearth_rist(res, T_fixed=None):
+    """Hearth with the Rist method: the hot metal temperature closes the Rist heat balance of the lower zone
+    (or is fixed, in Estimate mode); its composition follows from the slag-metal partition at that temperature."""
+    import bfrist
+    from scipy.optimize import brentq
+    P = res["P_used"]; f = combine([inflow(r) for r in _parts(res)])
+    note = ""
+    if T_fixed is not None:
+        T = float(T_fixed)
+    else:
+        g = lambda T: rist_closure(res, T)
+        lo, hi = 1250.0, 2200.0
+        glo, ghi = g(lo), g(hi)
+        if glo * ghi < 0:
+            T = brentq(g, lo, hi, xtol=0.05)
+        else:
+            T = lo if abs(glo) < abs(ghi) else hi
+            note = "no temperature between 1250 and 2200 K closes the Rist heat balance"
+    c = comp_at(f, T)
+    rr = dict(res); rr["hearth"] = c
+    Rr = bfrist.rist(rr, T_R=P.get("T_R", 1273.0), wall_share_lower=P.get("rist_wall_share", 0.5))
+    Wp, Ws = f["Wp"], f["Ws"]
+    CO = f["nFe_FeO"] + 2 * (c["Si"] / 100 * Wp - f["Si_shaft_kg"]) / M["Si"] + c["Mn"] / 100 * Wp / M["Mn"]
+    slag_SiO2 = f["SiO2_kg"] - c["Si"] / 100 * Wp * M["SiO2"] / M["Si"]; slag_MnO = f["MnO_kg"] - c["Mn"] / 100 * Wp * M["MnO"] / M["Mn"]
+    heat = {f"Rist: {k}": v / KCAL for k, v in Rr["q"].items()}
+    return dict(c, t_in=f["t_in"], T_rw=f["T_rw"], CO_kmol=CO, heat=heat, heat_gained=Rr["heat_in"] / KCAL, Wp=Wp, Ws=Ws,
+                slag_SiO2_pct=100 * slag_SiO2 / Ws, slag_MnO_pct=100 * slag_MnO / Ws, method="rist",
+                rist_closure=Rr["heat_closure"], note=note)
 
 
 def pig_from_hearth(h):
@@ -115,10 +168,15 @@ def pig_from_hearth(h):
 
 def hearth_table(h):
     """Rows (name, value) for the app and Excel."""
-    rows = [("Hot metal temperature", f"{h['T_hm']:.0f} K"), ("Slag temperature", f"{h['T_slag']:.0f} K"),
+    rows = [("Heat balance method", "Rist (lower zone)" if h.get("method") == "rist" else "Paper (hearth pool)")]
+    if h.get("note"):
+        rows.append(("Note", h["note"]))
+    rows += [("Hot metal temperature", f"{h['T_hm']:.0f} K"), ("Slag temperature", f"{h['T_slag']:.0f} K"),
             ("Hot metal Fe / C", f"{h['Fe']:.2f} / {h['C']:.2f} wt %"), ("Hot metal Si / Mn", f"{h['Si']:.2f} / {h['Mn']:.2f} wt %"),
             ("Slag SiO₂ / MnO", f"{h['slag_SiO2_pct']:.1f} / {h['slag_MnO_pct']:.2f} wt %"),
-            ("Liquid arrives at", f"{h['t_in']:.0f} K"), ("Heat gained near the raceway", f"{h['heat_gained'] / 1e6:.2f} × 10⁶ kcal/hr")]
+            ("Liquid arrives at", f"{h['t_in']:.0f} K"),
+             (("Rist: heat into the lower zone" if h.get("method") == "rist" else "Heat gained near the raceway"),
+              f"{h['heat_gained'] / 1e6:.2f} × 10⁶ kcal/hr")]
     rows += [(f"Heat: {k}", f"{v / 1e6:.2f} × 10⁶ kcal/hr") for k, v in h["heat"].items()]
     return rows
 
@@ -128,11 +186,19 @@ def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=4, tol=0.02, ve
     import bfmodel as m
     P = dict(P); res = init; h = None
     solver = dict(solver); solver.setdefault("verbose", verbose)
+    rist = P.get("heat_method", "paper") == "rist"
+    if rist and mode == "estimate":                 # ore found so that the Rist heat balance closes at the target T
+        T_t = float(P.get("T_hm_target", 1723.0))
+        solver["residual"] = lambda r: -rist_closure(r, T_t) / 100.0
+        solver.setdefault("tol_fs", 2e-3)
     for it in range(max_outer):
         res = m.solve(P, mode=mode, init=res, **solver)
         if res.get("stopped") or not P.get("hearth", True):
             break
-        h = solve_hearth(res, Q_hearth=P.get("Q_hearth"), verbose=verbose)
+        if rist:
+            h = solve_hearth_rist(res, T_fixed=P.get("T_hm_target", 1723.0) if mode == "estimate" else None)
+        else:
+            h = solve_hearth(res, Q_hearth=P.get("Q_hearth"), verbose=verbose)
         new = pig_from_hearth(h)
         change = max(abs(new[k] - P["pig"][k]) * 100 for k in new)
         dCO = abs(h["CO_kmol"] - P.get("hearth_CO", 0.0)) / max(h["CO_kmol"], 1.0)

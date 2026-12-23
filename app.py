@@ -554,18 +554,31 @@ class ModelSolverTab(QWidget):
                       "repeats sweeps: solids top → bottom (with the melting stage), gas bottom → top, pressure top → bottom. "
                       "It stops when the temperature profile has changed less than the tolerance compared with the profile "
                       "'Sweeps compared' sweeps earlier. The default settings (201 points, 0.3 K, 30 sweeps) reproduce the notebook.")
-        info.setWordWrap(True); info.setObjectName("hint"); g.addWidget(info, 1, 0, 1, 2); g.setRowStretch(3, 1)
+        info.setWordWrap(True); info.setObjectName("hint"); g.addWidget(info, 1, 0, 1, 2)
+        # ---- heat balance method (hot metal temperature)
+        box4 = QGroupBox("Heat balance method (hot metal temperature)"); f4 = QFormLayout(box4)
+        h4 = QLabel("<b>Paper</b>: the hearth pool energy balance (Muchi/Yagi shaft + hearth). <b>Rist</b>: the hot metal temperature "
+                    "closes the Rist heat balance of the zone below T_R (point P of the Rist diagram); in Estimate mode the ore "
+                    "rate is found so that it closes at the target temperature, and the coke from the carbon balance.")
+        h4.setWordWrap(True); h4.setObjectName("hint"); f4.addRow(h4)
+        self.method = QComboBox(); self.method.addItems(list(bc.HEAT_METHODS))
+        self.method.currentIndexChanged.connect(lambda i: self.switch_changed("heat_method", list(bc.HEAT_METHODS.values())[i]))
+        f4.addRow(QLabel("Method"), self.method)
+        for f in bc.RIST_FIELDS:
+            s = spin_for(f, self.model_changed); self.model_spins.append(s); lab = QLabel(f[1]); lab.setToolTip(f[8]); f4.addRow(lab, s)
+        g.addWidget(box4, 3, 0, 1, 2, Qt.AlignTop); g.setRowStretch(4, 1)
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(scroll(inner))
 
     def refresh(self):
         inp = self.main.case["inputs"]; sol = self.main.case["solver"]
-        ws = [self.k2, self.press, self.warm, self.wgs, self.sil, self.cs, self.hp] + self.model_spins + self.solver_spins
+        ws = [self.k2, self.press, self.warm, self.wgs, self.sil, self.cs, self.hp, self.method] + self.model_spins + self.solver_spins
         for w in ws: w.blockSignals(True)
         idx = next((i for i, v in enumerate(bc.K2_MODELS.values()) if abs(v[1] - inp["k2_E"]) < 1), 0); self.k2.setCurrentIndex(idx)
         self.press.setChecked(bool(inp["pressure_in_rates"])); self.warm.setChecked(bool(sol.get("warm_start", True)))
         self.wgs.setChecked(bool(inp.get("wgs_rate", False))); self.sil.setChecked(bool(inp.get("silica", False)))
         self.cs.setCurrentIndex(list(bc.CS_MODELS.values()).index(inp.get("cs_model", "linear")))
         self.hp.setCurrentIndex(list(bc.HP_MODELS.values()).index(inp.get("hp_model", "single")))
+        self.method.setCurrentIndex(list(bc.HEAT_METHODS.values()).index(inp.get("heat_method", "paper")))
         for s in self.model_spins: setv(s, inp[s.field[0]] * s.field[3])
         for s in self.solver_spins: setv(s, sol[s.field[0]])
         for w in ws: w.blockSignals(False)
@@ -862,6 +875,7 @@ class ResultPage(QWidget):
                                ("All-in-One", bp.plot_all_in_one, (9, 9.5)),
                                ("Furnace Maps", bp.plot_maps, (13, 6.2)),
                                ("2-D Rings", plot_2d_or_note, (14, 11)),
+                               ("Rist Diagram", lambda fig, res: __import__("bfrist").plot_rist(fig, res), (14, 7)),
                                ("Furnace && Streams", lambda fig, res: bp.plot_schematic(fig, res["P_used"], res, res.get("dim", "1D")), (13, 8.6))]:
             p = PlotPanel(figsize=size); self.plots[name] = (p, fn)
             if name == "Burden":
@@ -1373,6 +1387,11 @@ def selftest():
                 w.result.tabs.setCurrentIndex(i); app.processEvents()
             bc.export_excel(os.path.join(d, f"t_{model}_{mode}.xlsx"), w.case, rv)
             out.append(f"{model}/{mode}: T0 after 40 sweeps = {rv['T'][0]:.1f} K")
+        # Rist heat balance method, short run
+        w.case["inputs"]["heat_method"] = "rist"
+        rr = bh.solve_1d_with_hearth(bc.params_from_case(w.case), max_iter=40, max_outer=2, verbose=False)
+        w.run_case = copy.deepcopy(w.case); w.run_finished(rr); app.processEvents()
+        out.append(f"Rist method: hot metal {rr['hearth']['T_hm']:.0f} K"); w.case["inputs"]["heat_method"] = "paper"
         # hearth (1-D) and the 2-D ring model, short runs
         w.model_box.setCurrentIndex(m.MODELS.index("1970b")); w.mode_box.setCurrentIndex(0); app.processEvents()
         Ph = bc.params_from_case(w.case)

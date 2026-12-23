@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.6 (desktop program)
+# Blast Furnace Model 4.7 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -65,7 +65,8 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
   calculated from it) and the **burden distribution along the radius** for 2-D (number of rings, ore/coke profile:
   uniform, more coke in the centre, more coke at the wall, and its strength).
 * **3 · Tuyeres & Raceway**: blast rate, temperature, humidity, O₂ enrichment, oil temperature, top pressure.
-* **4 · Parameter** and **5 · Model & Solver**: bed and particle data, physics switches, solver settings.
+* **4 · Parameter** and **5 · Model & Solver**: bed and particle data, physics switches, solver settings, and the
+  **heat balance method**: Paper (hearth pool) or Rist (lower-zone heat balance of the Rist diagram).
 
 **Run** → **Progress** (live temperature profile, convergence, log) → **Result**.
 

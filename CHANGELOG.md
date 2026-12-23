@@ -3,6 +3,18 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.7 (2026-12-23)
+- Choice of heat balance method (Model & Solver tab):
+  * Paper (Muchi / Yagi): hot metal temperature from the hearth pool energy balance (as before);
+  * Rist: hot metal temperature closes the Rist heat balance of the lower zone (below T_R, point P of the Rist
+    diagram). In Estimate mode the ore rate is found so that this balance closes at a target hot metal temperature
+    and the coke from the carbon balance.
+  New inputs: T_R, share of the wall loss below T_R, target hot metal temperature.
+- New result tab "Rist Diagram": operating line of the run with the points A, E, W, P, D, the ideal line and the
+  Rist heat balance of the lower zone.
+- Hearth: silicon reduced in the shaft (R8) above what the hot metal keeps is re-oxidised in the hearth (it takes
+  oxygen back from the gas), so the oxygen and carbon balances close better.
+
 ## 4.6 (2026-12-23)
 - Physics fix: the CO made in the hearth (last FeO, Si and Mn reduced by coke) now rises with the bosh gas into the
   shaft, and its carbon is part of the carbon the coke must supply (Estimate mode).

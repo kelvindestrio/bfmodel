@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "4.6"
+APP_VERSION = "4.7"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -52,6 +52,17 @@ HEARTH_FIELDS = {
          "Heat lost through the hearth. More loss → colder hot metal and less Si. Assumed 2.0 × 10⁶ kcal/hr."),
     ],
 }
+
+HEAT_METHODS = {"Paper (Muchi / Yagi): hearth pool heat balance": "paper",
+                "Rist: heat balance of the lower zone (Rist diagram)": "rist"}
+RIST_FIELDS = [
+    ("T_R", "Rist: reserve zone temperature T_R", "K", 1, 0, 1000, 1400, 10,
+     "Top of the lower (elaboration) zone; Rist uses about 1000 °C (1273 K). The wustite point W is taken at this temperature."),
+    ("rist_wall_share", "Rist: share of wall loss below T_R", "%", 100, 0, 0, 100, 5,
+     "Part of the shaft wall heat loss that belongs to the lower zone."),
+    ("T_hm_target", "Rist + Estimate: hot metal temperature target", "K", 1, 0, 1600, 1900, 5,
+     "In Estimate mode with the Rist method the ore rate is found so that the Rist heat balance closes at this temperature."),
+]
 
 DUST_FIELD = ("dust_ratio", "Top dust (calculated from)", "kg per t charge", 1e3, 2, 0.0, 60.0, 0.1,
               "Dust blown out with the top gas, per tonne of charge (ore + coke + limestone + Mn ore + scrap). "
@@ -369,7 +380,7 @@ def boundary_check(case):
 # ----------------------------------------------------------------------------- results
 def kpis(res):
     s = m.summary(res); P = res["P_used"]; model = P.get("model", "1967"); mode = res.get("mode", "analyse")
-    rows = [("Model / mode", f"{model} · {mode}")]
+    rows = [("Model / mode", f"{model} · {mode} · heat balance: {'Rist' if P.get('heat_method') == 'rist' else 'paper'}")]
     if mode == "estimate":
         o = res.get("outer")
         rows += [("Pig iron rate W_p (result)", f"{s['pig iron rate W_p (t/hr)']:.1f} t/hr"),
