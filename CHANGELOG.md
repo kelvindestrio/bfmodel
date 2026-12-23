@@ -3,6 +3,16 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.1 (2026-12-23)
+- Fixed: the 2-D model could not be started from the Run button.
+- 2-D is faster: the whole furnace is solved once as a 1-D first guess, then every ring starts from it.
+- Plots are never squeezed any more (no text on top of each other); every plot can be scrolled.
+- Furnace tab: the hearth inputs sit under the dimensions, so the shape preview keeps its size.
+  Burden tab: dust and the 2-D burden distribution are in a side panel next to the materials.
+- Progress page redraws once per second (smoother).
+- Temperatures tab: new panel "gas − solid temperature" (T − t) along the height, so the gap is easy to read.
+- The self-test now runs the Run-button path for 1-D and 2-D.
+
 ## 4.0 (2026-12-23)
 - Model choice 1-D or 2-D. 2-D = ring model: equal-area rings from the centre to the wall, each a full column;
   ore/coke ratio profile along the radius; the blast is shared so all rings have the same pressure drop;

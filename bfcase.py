@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "4.0"
+APP_VERSION = "4.1"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)

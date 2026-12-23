@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.0 (desktop program)
+# Blast Furnace Model 4.1 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -13,6 +13,11 @@ A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & M
 
 The result is **one file, `BlastFurnaceModel.exe`**. Copy it anywhere (USB stick, another PC) and double-click it.
 Nothing needs to be installed on the PC that runs it. You make this file **once**, in one of two ways.
+
+### Easiest: download a finished version
+
+Open <https://github.com/kelvindestrio/bfmodel/releases>, click the newest **BlastFurnaceModel_vX.Y.exe**, and run it.
+Every improvement gets a new version there; older versions stay.
 
 ### Way A: on your own PC (needs Python and internet once)
 

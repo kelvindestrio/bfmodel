@@ -134,9 +134,13 @@ def _title(fig, res, what):
 
 def plot_temperatures_gas(fig, res):
     geo = res["P_used"]["geo"]; Z = res["Z"]
-    ax = profile_axes(fig, geo, 4, res)
+    ax = profile_axes(fig, geo, 5, res, ratios=[1.2, 0.8, 1, 1, 1])
     ax[0].plot(res["T"], Z, color=COL["T"], label="T gas"); ax[0].plot(res["t"], Z, color=COL["t"], label="t solids")
     ax[0].set_xlabel("temperature (K)")
+    dT = np.asarray(res["T"]) - np.asarray(res["t"])
+    ax[4].plot(dT, Z, color=COL["T"], label="T − t"); ax[4].axvline(0, color=TH["muted"], lw=0.8)
+    ax[4].fill_betweenx(Z, 0, dT, color=COL["T"], alpha=0.15, lw=0)
+    ax[4].set_xlabel("gas − solid temperature (K)"); ax[4].set_xscale("symlog", linthresh=20)
     ax[1].plot(res["fs"], Z, color=COL["fs"], label="f_s ore"); ax[1].plot(res["fl"], Z, color=COL["fl"], label="f_l limestone")
     ax[1].set_xlabel("fraction reacted (–)"); ax[1].set_xlim(-0.02, 1.02)
     ax[2].plot(res["x"], Z, color=COL["x"], label="x CO"); ax[2].plot(res["y"], Z, color=COL["y"], label="y CO₂")

@@ -158,15 +158,18 @@ def card(widget_or_layout, title=None):
 class PlotPanel(QWidget):
     """A matplotlib figure with the zoom / pan / save toolbar."""
 
-    def __init__(self, figsize=(12, 5.5), toolbar=True):
+    def __init__(self, figsize=(12, 5.5), toolbar=True, min_px_per_inch=88):
         super().__init__()
         self.fig = Figure(figsize=figsize, layout=None)
         self.canvas = FigureCanvas(self.fig)
         self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # never squeeze the figure below its design size (text would overlap); scroll instead
+        self.canvas.setMinimumSize(int(figsize[0] * min_px_per_inch), int(figsize[1] * min_px_per_inch))
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         if toolbar:
             lay.addWidget(NavToolbar(self.canvas, self))
-        lay.addWidget(self.canvas)
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setFrameShape(QFrame.NoFrame); sa.setWidget(self.canvas)
+        lay.addWidget(sa)
 
     def draw(self):
         self.canvas.draw_idle()
@@ -208,7 +211,7 @@ class SolverWorker(QObject):
                     hist.clear()
                 hist.append(dict(row))
                 now = time.time()
-                if it == 0 or now - last[0] > 0.3:
+                if it == 0 or now - last[0] > 1.0:
                     last[0] = now
                     self.progress.emit(dict(it=it, Z=Z.copy(), T=prof["T"].copy(), t=prof["t"].copy(),
                                             hist=list(hist), z_melt=row["z_melt"]))
@@ -219,14 +222,14 @@ class SolverWorker(QObject):
                         max_iter=int(s["max_iter"]), verbose=False, callback=cb)
             if self.dim == "2D":
                 def cb2(d):
-                    if "split" in d:
-                        self.progress.emit(dict(split=d["split"])); return not self._stop
+                    if "split" in d or "split_start" in d or "ring_done" in d:
+                        self.progress.emit(dict(d)); return not self._stop
                     if d["it"] == 0:
                         self.progress.emit(dict(ring=d["ring"], n=d["n"], step=d["step"]))
                     return cb(d["it"], d["Z"], d["prof"], d["row"])
                 o2 = dict(opts); o2["callback"] = cb2
                 init = self.init if (self.init is not None and self.init.get("dim") == "2D") else None
-                res = bf2d.solve_2d(self.P, init=init, verbose=False, **o2)
+                res = bf2d.solve_2d(self.P, init=init, **o2)
                 self.finished.emit(res); return
             init1 = self.init if (self.init is None or self.init.get("dim") != "2D") else None
             if self.P.get("hearth", True):
@@ -295,6 +298,7 @@ class DimensionTab(QWidget):
             for f in fields:
                 s = spin_for(f, self.changed); self.spins.append(s); lab = QLabel(f[1]); lab.setToolTip(f[8]); form.addRow(lab, s)
             ll.addWidget(box)
+        self.left_layout = ll
         ll.addStretch(1)
         self.plot = PlotPanel(figsize=(3.6, 5.6), toolbar=False); self.ax = self.plot.fig.add_subplot(111)
         self.plot.setMinimumWidth(320)
@@ -605,22 +609,42 @@ class OverviewTab(QWidget):
         bp.plot_schematic(self.plot.fig, P, run, self.main.case.get("dim", "1D")); self.plot.draw()
 
 
+def field_box(title, fields, on_change, spins, intro=None):
+    """A group box with one spin box per field spec (added to the list spins)."""
+    box = QGroupBox(title); form = QFormLayout(box)
+    if intro:
+        lab = QLabel(intro); lab.setWordWrap(True); lab.setObjectName("hint"); form.addRow(lab)
+    for f in fields:
+        sp = spin_for(f, on_change); spins.append(sp); lab = QLabel(f[1]); lab.setToolTip(f[8]); form.addRow(lab, sp)
+    return box, form
+
+
 class FurnaceTab(QWidget):
-    """Furnace dimensions + hearth inputs."""
+    """Furnace dimensions + hearth inputs (the hearth group sits under the dimensions)."""
     def __init__(self, main):
         super().__init__()
+        self.main = main; self.spins = []
         self.dimension = DimensionTab(main)
-        self.hearth = FormTab(main, bc.HEARTH_FIELDS, columns=1,
-                              intro="The hearth is one well-mixed liquid pool. Hot metal and slag temperature and the hot metal "
-                                    "C, Si, Mn are RESULTS of the hearth model (no longer inputs).")
-        self.on = QCheckBox("calculate hot metal temperature and composition with the hearth model")
-        self.on.toggled.connect(lambda v: (None if main.loading else (main.case["inputs"].__setitem__("hearth", bool(v)), main.inputs_changed())))
-        self.hearth.extra.addWidget(self.on); self.main = main
-        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.dimension, 3)
-        lay.addWidget(self.hearth, 2)
+        (title, fields), = bc.HEARTH_FIELDS.items()
+        box, form = field_box(title, fields, self.changed, self.spins,
+                              "One well-mixed liquid pool. Hot metal and slag temperature and the hot metal C, Si, Mn are "
+                              "RESULTS (not inputs).")
+        self.on = QCheckBox("use the hearth model"); self.on.toggled.connect(self.on_toggled); form.addRow(QLabel("Hearth model"), self.on)
+        ll = self.dimension.left_layout; ll.insertWidget(ll.count() - 1, box)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.dimension)
+
+    def changed(self, key, value):
+        if self.main.loading: return
+        self.main.case["inputs"][key] = value; self.main.inputs_changed()
+
+    def on_toggled(self, v):
+        if self.main.loading: return
+        self.main.case["inputs"]["hearth"] = bool(v); self.main.inputs_changed()
 
     def refresh(self):
-        self.dimension.refresh(); self.hearth.refresh()
+        self.dimension.refresh()
+        for sp in self.spins:
+            sp.blockSignals(True); setv(sp, self.main.case["inputs"][sp.field[0]] * sp.field[3]); sp.blockSignals(False)
         self.on.blockSignals(True); self.on.setChecked(bool(self.main.case["inputs"].get("hearth", True))); self.on.blockSignals(False)
 
     def update_preview(self):
@@ -628,23 +652,35 @@ class FurnaceTab(QWidget):
 
 
 class BurdenTab(QWidget):
-    """Charge materials + calculated dust + burden distribution along the radius (2-D)."""
+    """Charge materials + calculated dust + burden distribution along the radius (2-D), in a side panel."""
     def __init__(self, main):
         super().__init__()
-        self.main = main
+        self.main = main; self.spins = []
         self.raw = RawMaterialTab(main)
-        self.extra = FormTab(main, dict({"Top dust": [bc.DUST_FIELD]}, **bc.DIST_FIELDS), columns=2)
+        side = QWidget(); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0)
+        box, _ = field_box("Top dust (calculated)", [bc.DUST_FIELD], self.changed, self.spins,
+                           "The dust rate = this ratio × the charge, so it follows the charge.")
+        sl.addWidget(box)
+        (title, fields), = bc.DIST_FIELDS.items()
+        box2, form2 = field_box(title, fields, self.changed, self.spins)
         self.prof = QComboBox(); self.prof.addItems(list(bc.OC_PROFILES)); self.prof.currentIndexChanged.connect(self.prof_changed)
-        row = QHBoxLayout(); row.addWidget(QLabel("Ore/coke ratio along the radius (2-D)")); row.addWidget(self.prof); row.addStretch(1)
-        self.extra.extra.addLayout(row)
-        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.raw, 3); lay.addWidget(self.extra, 1)
+        form2.insertRow(0, QLabel("Ore/coke ratio"), self.prof)
+        sl.addWidget(box2); sl.addStretch(1)
+        side.setMinimumWidth(340); side.setMaximumWidth(420)
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.raw, 1); lay.addWidget(scroll(side))
+
+    def changed(self, key, value):
+        if self.main.loading: return
+        self.main.case["inputs"][key] = value; self.main.inputs_changed()
 
     def prof_changed(self, i):
         if self.main.loading: return
         self.main.case["inputs"]["oc_profile"] = list(bc.OC_PROFILES.values())[i]; self.main.inputs_changed()
 
     def refresh(self):
-        self.raw.refresh(); self.extra.refresh()
+        self.raw.refresh()
+        for sp in self.spins:
+            sp.blockSignals(True); setv(sp, self.main.case["inputs"][sp.field[0]] * sp.field[3]); sp.blockSignals(False)
         self.prof.blockSignals(True)
         self.prof.setCurrentIndex(list(bc.OC_PROFILES.values()).index(self.main.case["inputs"].get("oc_profile", "uniform")))
         self.prof.blockSignals(False)
@@ -713,8 +749,25 @@ class ProgressPage(QWidget):
             self.write(f"2-D gas split {sp['step']}: gas shares {', '.join(f'{100 * g:.1f}' for g in sp['gas_share'])} %, "
                        f"pressure drops {', '.join(f'{x:.0f}' for x in sp['dp'])} kgf/m², largest difference {100 * sp['err']:.1f} %")
             return
+        if "split_start" in d:                               # 2-D: a gas split starts
+            how = f"{d['workers']} rings at the same time" if d["workers"] > 1 else "one ring after the other"
+            self.title.setText(f"2-D: gas split {d['split_start'] + 1}{' (final)' if d['final'] else ''}: solving {d['n']} rings ({how}) …")
+            self.write(f"2-D gas split {d['split_start'] + 1}{' (final, full tolerance)' if d['final'] else ''}: {d['n']} rings, {how}")
+            self.bar.setValue(0); self.done_rings = 0
+            return
+        if "ring_done" in d:                                 # 2-D (parallel): one ring finished
+            self.done_rings = getattr(self, "done_rings", 0) + 1
+            self.bar.setValue(int(100 * self.done_rings / d["n"]))
+            self.info["sweep"].setText(f"rings done: {self.done_rings} / {d['n']}")
+            self.info["elapsed"].setText(f"elapsed: {time.time() - self.t_start:.0f} s")
+            self.write(f"ring {d['ring_done'] + 1} done: top gas {d['T0']:.0f} K ({d['sweeps']} sweeps)")
+            return
         if "ring" in d:                                      # 2-D: a ring starts
-            self.title.setText(f"2-D: gas split {d['step'] + 1}, ring {d['ring'] + 1} of {d['n']} (1 = centre) …"); self.d_first = None
+            if d["ring"] < 0:
+                self.title.setText("2-D: first guess (whole furnace as 1-D) …"); self.write("2-D: solving the whole furnace once as a first guess for all rings")
+            else:
+                self.title.setText(f"2-D: gas split {d['step'] + 1}, ring {d['ring'] + 1} of {d['n']} (1 = centre) …")
+            self.d_first = None
             return
         if "outer" in d:                                     # estimate mode: one charge step done
             o = d["outer"]
@@ -810,8 +863,7 @@ class ResultPage(QWidget):
             if name == "Burden":
                 self.tabs.addTab(self.burden_tab(p), name)
             else:
-                self.tabs.addTab(scroll(p) if name == "All-in-One" else p, name)
-            if name == "All-in-One": p.setMinimumHeight(900)
+                self.tabs.addTab(p, name)
         # balance
         bal = QWidget(); bl = QHBoxLayout(bal)
         self.bal_table = QTableWidget(0, 2); self.bal_table.setHorizontalHeaderLabels(["Check", "Value"])
@@ -1307,6 +1359,17 @@ def selftest():
         bc.export_excel(os.path.join(d, "t_2d.xlsx"), w.case, r2)
         w.setup.tabs.setCurrentIndex(0); app.processEvents()
         out.append(f"2-D (2 rings): top gas T {r2['T'][0]:.1f} K, hot metal {r2['hearth']['T_hm']:.0f} K")
+        # the real run path (the worker the Run button uses), 1-D with hearth and 2-D
+        for dim in ("1D", "2D"):
+            w.case["dim"] = dim; w.case["inputs"]["n_rings"] = 2
+            Pw = bc.params_from_case(w.case); got = []
+            wk = SolverWorker(Pw, None, dict(w.case["solver"], max_iter=30), "analyse", dim)
+            wk.finished.connect(got.append); wk.failed.connect(lambda t: got.append(RuntimeError(t))); wk.progress.connect(w.progress.update)
+            wk.run()
+            if not got or isinstance(got[0], Exception):
+                raise RuntimeError(f"worker {dim} failed: {got[0] if got else 'no result'}")
+            w.run_case = copy.deepcopy(w.case); w.run_finished(got[0]); app.processEvents()
+            out.append(f"worker {dim}: ok")
         print("SELFTEST OK:", *out); code = 0
     except Exception:
         traceback.print_exc(); print("SELFTEST FAILED"); code = 1
@@ -1314,6 +1377,8 @@ def selftest():
 
 
 def main():
+    import multiprocessing
+    multiprocessing.freeze_support()                 # the 2-D model solves rings in parallel processes (also in the .exe)
     if "--selftest" in sys.argv:
         selftest()
     bp.setup_style()

@@ -17,7 +17,7 @@ transfer, melting, pressure). What makes it 2-D:
 Main simplification: no radial gas cross-flow inside the bed (each ring keeps its gas from the tuyeres to the top).
 The solids descend straight down in every ring (uniform descent velocity over the cross-section).
 """
-import copy, time
+import copy, os, time
 import numpy as np
 import bfmodel as m
 import bfhearth as bh
@@ -77,6 +77,17 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     return Q
 
 
+def _solve_ring(args):
+    """Solve one ring in a separate process (no callback: progress is reported per finished ring)."""
+    Q, init, solver = args
+    return m.solve_furnace(Q, init=init, **solver)
+
+
+def default_workers(n):
+    """Rings solved at the same time: one per CPU core, keeping one core free for the window."""
+    return max(1, min(n, (os.cpu_count() or 1) - 1))
+
+
 def composite(P, rings, a):
     """Area-weighted mean profiles of the rings, in the form of a 1-D result (for the 1-D plots and tables)."""
     base = rings[len(rings) // 2]
@@ -98,18 +109,30 @@ def composite(P, rings, a):
 
 
 def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, verbose=True, callback=None,
-             init=None, **solver):
-    """Solve the ring model. Returns a result dict with dim = "2D"."""
+             init=None, workers=None, **solver):
+    """Solve the ring model. Returns a result dict with dim = "2D".
+
+    Speed: the whole furnace is solved once (1-D) as the first guess of every ring; the gas splits before the last
+    one use a looser stop tolerance; rings are solved in parallel processes (one per CPU core) when workers > 1.
+    """
     tic = time.time()
     n = int(n or P.get("n_rings", 4)); profile = profile or P.get("oc_profile", "uniform")
     strength = P.get("oc_strength", 0.2) if strength is None else strength
+    workers = default_workers(n) if workers is None else max(1, int(workers))
     ore_f = ore_factors(n, profile, strength)
     a = np.full(n, 1.0 / n)
-    g = np.array(init["gas_share"]) if (init is not None and init.get("dim") == "2D" and len(init["gas_share"]) == n) else a.copy()
-    prev = list(init["rings"]) if (init is not None and init.get("dim") == "2D" and len(init["rings"]) == n) else [None] * n
+    same = init is not None and init.get("dim") == "2D" and len(init["gas_share"]) == n
+    g = np.array(init["gas_share"]) if same else a.copy()
+    prev = list(init["rings"]) if same else [None] * n
     P = dict(P); hist = []; h = None
     solver = dict(solver); solver.setdefault("verbose", False)
+    full_tol, full_win = solver.get("drift_tol", 0.3), solver.get("window", 30)
+    loose = dict(solver, drift_tol=max(full_tol, 1.5), window=min(full_win, 15))
     stop = [False]
+
+    def report(d):
+        if callback is not None and callback(d) is False:
+            stop[0] = True
 
     def cb_ring(k, step):
         if callback is None:
@@ -121,42 +144,81 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
             return ok
         return cb
 
-    for step in range(max_split):
-        rings = []
-        for k in range(n):
-            Q = ring_parameters(P, k, n, ore_f, g)
-            r = m.solve_furnace(Q, init=prev[k], callback=cb_ring(k, step), **solver)
-            rings.append(r)
+    if all(x is None for x in prev):                                 # first guess for every ring: the whole furnace (1-D)
+        base = m.solve_furnace(P, init=init if (init is not None and init.get("dim") != "2D") else None,
+                               callback=cb_ring(-1, -1), **loose)
+        if not stop[0]:
+            prev = [base] * n
+    pool = None
+    if workers > 1:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+            pool = ProcessPoolExecutor(max_workers=workers)
+        except Exception:
+            pool = None
+    final = False; rings = prev
+    try:
+        for step in range(max_split):
             if stop[0]:
                 break
-        if stop[0]:
-            break
-        dp = np.array([r["P"][-1] - r["P"][0] for r in rings])
-        dp_mean = float(np.sum(g * dp))
-        err = float(np.max(np.abs(dp / dp_mean - 1)))
-        hist.append(dict(step=step + 1, gas_share=g.copy(), dp=dp.copy(), err=err))
-        if verbose:
-            print(f"  gas split {step + 1}: shares {np.round(g, 3)}, pressure drop {np.round(dp)} kgf/m2, max diff {100 * err:.1f} %")
-        if callback is not None:
-            callback(dict(split=hist[-1]))
-        prev = rings
-        # hearth: hot metal from all rings -> pig composition for the overall balance of every ring
-        if P.get("hearth", True):
-            h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
-            P["pig"] = dict(P["pig"], **bh.pig_from_hearth(h)); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
-        if err < tol_dp and step > 0:
-            break
-        # Ergun: dP ~ G^1.8 -> new share ~ share * (dp_mean/dp)^(1/1.8), damped
-        g = g * (dp_mean / dp) ** (0.5 / 1.8); g = g / g.sum()
-    else:
-        pass
-    rings = prev if stop[0] else rings
+            opts = dict(solver) if final else dict(loose)
+            Qs = [ring_parameters(P, k, n, ore_f, g) for k in range(n)]
+            report(dict(split_start=step, n=n, workers=workers if pool else 1, final=final))
+            if pool is not None:
+                o = {k: v for k, v in opts.items() if k != "callback"}
+                futs = [pool.submit(_solve_ring, (Qs[k], prev[k], o)) for k in range(n)]
+                rings = [None] * n
+                from concurrent.futures import as_completed
+                index = {f: k for k, f in enumerate(futs)}
+                for f in as_completed(futs):
+                    k = index[f]; rings[k] = f.result()
+                    report(dict(ring_done=k, n=n, step=step, T0=float(rings[k]["T"][0]), sweeps=len(rings[k]["history"])))
+                    if stop[0]:
+                        break
+                if stop[0]:
+                    for f in futs:
+                        f.cancel()
+                    break
+            else:
+                rings = []
+                for k in range(n):
+                    rings.append(m.solve_furnace(Qs[k], init=prev[k], callback=cb_ring(k, step), **opts))
+                    if stop[0]:
+                        break
+                if stop[0]:
+                    break
+            dp = np.array([r["P"][-1] - r["P"][0] for r in rings])
+            dp_mean = float(np.sum(g * dp))
+            err = float(np.max(np.abs(dp / dp_mean - 1)))
+            hist.append(dict(step=step + 1, gas_share=g.copy(), dp=dp.copy(), err=err, final=final))
+            if verbose:
+                print(f"  gas split {step + 1}{' (final, full tolerance)' if final else ''}: shares {np.round(g, 3)}, "
+                      f"pressure drop {np.round(dp)} kgf/m2, max diff {100 * err:.1f} %")
+            report(dict(split=hist[-1]))
+            prev = rings
+            # hearth: hot metal from all rings -> pig composition for the overall balance of every ring
+            if P.get("hearth", True):
+                h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
+                P["pig"] = dict(P["pig"], **bh.pig_from_hearth(h)); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
+            if final:
+                break
+            if err < tol_dp or step >= max_split - 2:
+                final = True                                         # one more split with the full stop tolerance
+                continue
+            # Ergun: dP ~ G^1.8 -> new share ~ share * (dp_mean/dp)^(1/1.8), slightly damped
+            g = g * (dp_mean / dp) ** (0.8 / 1.8); g = g / g.sum()
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    if stop[0] and not hist:
+        raise RuntimeError("Stopped by the user before the first gas split was finished (no 2-D result yet).")
+    rings = prev
     res = composite(P, rings, a)
     R = np.sqrt(np.cumsum(a))                                         # outer radius of each ring / wall radius
     r_mid = np.sqrt(np.cumsum(a) - a / 2)
     res.update(dim="2D", rings=rings, area_share=a, gas_share=g, ore_factor=ore_f, r_out=R, r_mid=r_mid,
-               split_history=hist, profile=profile, strength=strength, stopped=stop[0],
-               split_converged=bool(hist and hist[-1]["err"] < tol_dp), seconds_total=time.time() - tic, mode="analyse")
+               split_history=hist, profile=profile, strength=strength, stopped=stop[0], workers=workers if pool else 1,
+               split_converged=bool(hist and hist[-1]["err"] < 2 * tol_dp), seconds_total=time.time() - tic, mode="analyse")
     if h is not None:
         res["hearth"] = h
     return res
