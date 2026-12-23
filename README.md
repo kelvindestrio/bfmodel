@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.2 (desktop program)
+# Blast Furnace Model 4.3 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 

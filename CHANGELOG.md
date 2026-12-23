@@ -3,6 +3,11 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 4.3 (2026-12-23)
+- 2-D Rings tab: isotherms (every 100 K) on the gas and solid temperature maps, lines of equal ore reduction on
+  the f_s map, and isotherms every 50 K in the cohesive zone zoom. Maps now in one row, radial plots below.
+- Tested with 16 rings × 401 height points (about 7 minutes on 2 cores).
+
 ## 4.2 (2026-12-23)
 - Finer 2-D: default 8 rings (up to 16); maps are interpolated smoothly between the rings.
 - Cohesive zone drawn as a zone, not a line: from the softening temperature (new input, default 1373 K) down to

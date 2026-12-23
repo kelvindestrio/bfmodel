@@ -857,7 +857,7 @@ class ResultPage(QWidget):
                                ("Burden", lambda fig, res: bp.plot_burden(fig, res, self.measured), (13, 6.0)),
                                ("All-in-One", bp.plot_all_in_one, (9, 9.5)),
                                ("Furnace Maps", bp.plot_maps, (13, 6.2)),
-                               ("2-D Rings", plot_2d_or_note, (13, 6.4)),
+                               ("2-D Rings", plot_2d_or_note, (14, 11)),
                                ("Furnace && Streams", lambda fig, res: bp.plot_schematic(fig, res["P_used"], res, res.get("dim", "1D")), (13, 8.6))]:
             p = PlotPanel(figsize=size); self.plots[name] = (p, fn)
             if name == "Burden":
