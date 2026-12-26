@@ -9,9 +9,14 @@ solid/liquid temperature t_in and with part of the iron still as FeO (f_s < 1). 
             - reaction heat - hearth heat loss = heat leaving with hot metal and slag   ->  T_hm
 
 Si and Mn: the real hearth is far from slag-metal equilibrium, so the model uses an equilibrium-type partition
-L(T) = [%X]/(%XO) = eta exp(-dH/RT). The approach factors eta and the raceway heat share phi were set ONCE on
+L(T) = [%X]/(%XO) = eta exp(-dH/RT). The approach factors eta and the raceway heat factor phi are set on
 B.F. (A) with model 1970b (it then gives the measured 1723 K, 0.58 % Si, 0.76 % Mn). They are fixed constants
-now, so the hot metal temperature and composition are predicted for any other input.
+for every other input, so the hot metal temperature and composition are predicted.
+
+v5 "coupled" heat method (default): the pool is heated by the raceway gas like a well-mixed exchanger,
+Q_rw = phi cp (T_rw - T_hm) (phi = number of transfer units), and Q_rw is TAKEN from the bosh gas; the hearth CO
+enters the bosh gas at the hot metal temperature (bfmodel.raceway_conditions). In v4 both were free, so energy was
+counted twice. calibrate_hearth() sets eta_Si, eta_Mn and phi again for any case.
 """
 import numpy as np
 
@@ -47,7 +52,7 @@ def inflow(res):
     tot = lambda ox: sum(W * c.get(ox, 0.0) for W, c in src) - P["W_dust"] * P["dust"].get(ox, 0.0)
     fsi = res["fsi"][-1] if P.get("silica") else 0.0
     n_SiO2 = slag_SiO2(P)
-    return dict(Wp=res["mb"]["Wp"], Ws=res["Ws"], t_in=float(res["t"][-1]), T_rw=float(res["rw"]["Tm"]),
+    return dict(Wp=res["mb"]["Wp"], Ws=res["Ws"], t_in=float(res["t"][-1]), T_rw=float(res["rw"].get("Tm_raceway", res["rw"]["Tm"])),
                 nFe_FeO=(1.0 - res["fs"][-1]) * 3.0 * P["Ch0"] * P["Fs"],      # kmol/hr Fe still as FeO
                 SiO2_kg=n_SiO2 * M["SiO2"], Si_shaft_kg=fsi * n_SiO2 * M["Si"], MnO_kg=tot("MnO"))
 
@@ -88,15 +93,23 @@ def solve_hearth(res_or_inflow, verbose=False, **kw):
              "slag hotter than metal": Ws * p["cp_slag"] * p["dT_slag"]}
         return Si, Mn, C, Q
 
-    Q_rw = p["phi_rw"] * cpF * (f["T_rw"] - f["t_in"])
+    outlet = p.get("exchange", "inlet") == "outlet"
+    # heat picked up near the raceway: v4 ("inlet"): phi cp (T_rw - t_in), fixed by the arriving liquid;
+    # v5 coupled ("outlet"): phi cp (T_rw - T_hm), a well-mixed pool heated by the gas (phi = number of transfer units),
+    # so a hotter liquid or less FeO always gives a hotter hearth, for any phi > 0.
+    Q_of = (lambda T: p["phi_rw"] * cpF * (f["T_rw"] - T)) if outlet else (lambda T: p["phi_rw"] * cpF * (f["T_rw"] - f["t_in"]))
     T = f["t_in"] - 150.0
     for _ in range(300):
         Si, Mn, C, Q = heats(T)
-        T_new = f["t_in"] + (Q_rw - sum(Q.values())) / cpF
+        if outlet:                                       # cp (T - t_in) = phi cp (T_rw - T) - sum Q
+            T_new = (f["t_in"] + p["phi_rw"] * f["T_rw"] - sum(Q.values()) / cpF) / (1.0 + p["phi_rw"])
+        else:
+            T_new = f["t_in"] + (Q_of(T) - sum(Q.values())) / cpF
         if abs(T_new - T) < 0.01:
             T = T_new; break
         T = 0.5 * T + 0.5 * T_new
     Si, Mn, C, Q = heats(T)
+    Q_rw = Q_of(T)
     Fe = 100 - C - Si - Mn
     slag = dict(SiO2=(f["SiO2_kg"] - Si / 100 * Wp * rSi), MnO=(f["MnO_kg"] - Mn / 100 * Wp * rMn))
     CO = f["nFe_FeO"] + 2 * (Si / 100 * Wp - f["Si_shaft_kg"]) / M["Si"] + Mn / 100 * Wp / M["Mn"]   # kmol/hr
@@ -181,35 +194,124 @@ def hearth_table(h):
     return rows
 
 
-def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=4, tol=0.02, verbose=False, **solver):
-    """1-D shaft model + hearth pool, with the outer loop on the hot metal composition used by the overall balance."""
+HEARTH_KEYS = ("eta_Si", "eta_Mn", "phi_rw")
+
+
+def hearth_constants(P):
+    """Hearth constants for the heat method of P: v5 "coupled" uses the constants stored in P (calibrated for v5),
+    the v4 methods keep the v4 constants (DEFAULTS)."""
+    if P.get("heat_method", "paper") == "coupled":
+        return dict({k: P[k] for k in HEARTH_KEYS if k in P}, exchange="outlet")
+    return {}
+
+
+def hearth_for(P, res, mode="analyse"):
+    """Hearth result for a shaft result (1-D, or 2-D with res["rings"]) with the heat method of P."""
+    method = P.get("heat_method", "paper")
+    if method == "rist":
+        return solve_hearth_rist(res, T_fixed=P.get("T_hm_target", 1723.0) if mode == "estimate" else None)
+    f = combine([inflow(r) for r in _parts(res)])
+    h = solve_hearth(f, Q_hearth=P.get("Q_hearth"), **hearth_constants(P))
+    h["method"] = method
+    return h
+
+
+def couple(P, h, relax=1.0):
+    """Feed the hearth result back to the shaft: pig composition (overall balance), hearth CO into the bosh gas and,
+    with the coupled method, the hearth gas temperature and the heat taken from the raceway gas.
+    Returns the largest relative change (to decide if the shaft must be solved again)."""
+    new = pig_from_hearth(h)
+    change = max(abs(new[k] - P["pig"][k]) * 100 for k in new)
+    old_CO, old_Q = P.get("hearth_CO", 0.0), P.get("hearth_Qrw", 0.0)
+    P["pig"] = dict(P["pig"], **new); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
+    P["hearth_CO"] = old_CO + relax * (h["CO_kmol"] - old_CO)
+    dCO = abs(h["CO_kmol"] - old_CO) / max(abs(h["CO_kmol"]), 1.0)
+    if P.get("heat_method") == "coupled":
+        P["hearth_T"] = h["T_hm"]
+        P["hearth_Qrw"] = old_Q + relax * (h["heat_gained"] - old_Q)
+        dCO = max(dCO, abs(h["heat_gained"] - old_Q) / max(abs(h["heat_gained"]), 1.0))
+    if dCO > 0.03:
+        change = max(change, 1.0)          # the bosh gas changed: the shaft must be solved again
+    return change
+
+
+def solve_1d_with_hearth(P, mode="analyse", init=None, max_outer=6, tol=0.02, verbose=False, **solver):
+    """1-D shaft model + hearth pool, with the outer loop on what the hearth feeds back to the shaft
+    (pig composition; hearth CO; with the coupled method also the heat the liquid takes from the raceway gas)."""
     import bfmodel as m
     P = dict(P); res = init; h = None
     solver = dict(solver); solver.setdefault("verbose", verbose)
-    rist = P.get("heat_method", "paper") == "rist"
-    if rist and mode == "estimate":                 # ore found so that the Rist heat balance closes at the target T
+    method = P.get("heat_method", "paper")
+    if mode == "estimate" and P.get("hearth", True):
         T_t = float(P.get("T_hm_target", 1723.0))
-        solver["residual"] = lambda r: -rist_closure(r, T_t) / 100.0
-        solver.setdefault("tol_fs", 2e-3)
+        if method == "rist":           # ore found so that the Rist heat balance closes at the target T
+            solver["residual"] = lambda r: -rist_closure(r, T_t) / 100.0
+            solver.setdefault("tol_fs", 2e-3)
+        elif method == "coupled":      # ore found so that the hearth gives the target hot metal temperature
+            def coupled_residual(r):
+                # the hearth feedback (gas heat, hearth CO, pig composition) is updated at every step of the charge
+                # search, so the search and the coupling converge together (much faster than an outer loop around it)
+                h = hearth_for(P, r, mode)
+                couple(P, h, relax=0.7)
+                return (T_t - h["T_hm"]) / 100.0
+            solver["residual"] = coupled_residual
+            solver.setdefault("tol_fs", 0.04)        # = 4 K (the shaft solver itself is good to a few K)
+            solver.setdefault("search", "secant"); solver.setdefault("slope0", 8.0)   # ~ 80 K per 10 % ore
+    hist = []
     for it in range(max_outer):
         res = m.solve(P, mode=mode, init=res, **solver)
         if res.get("stopped") or not P.get("hearth", True):
             break
-        if rist:
-            h = solve_hearth_rist(res, T_fixed=P.get("T_hm_target", 1723.0) if mode == "estimate" else None)
-        else:
-            h = solve_hearth(res, Q_hearth=P.get("Q_hearth"), verbose=verbose)
-        new = pig_from_hearth(h)
-        change = max(abs(new[k] - P["pig"][k]) * 100 for k in new)
-        dCO = abs(h["CO_kmol"] - P.get("hearth_CO", 0.0)) / max(h["CO_kmol"], 1.0)
-        P["pig"] = dict(P["pig"], **new); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
-        P["hearth_CO"] = h["CO_kmol"]
-        if dCO > 0.05:
-            change = max(change, 1.0)                  # the hearth gas changed: solve the shaft again
-        if mode == "estimate":                      # keep the charge found as the start of the next step
+        h = hearth_for(P, res, mode)
+        change = couple(P, h, relax=0.7 if method == "coupled" else 1.0)
+        hist.append(dict(step=it, T_hm=h["T_hm"], Si=h["Si"], CO=h["CO_kmol"], Q_rw=h.get("heat_gained", 0.0), change=change))
+        if verbose:
+            print(f"  outer {it}: hot metal {h['T_hm']:.0f} K, Si {h['Si']:.2f} %, hearth CO {h['CO_kmol']:.0f} kmol/hr")
+        if mode == "estimate":         # keep the charge found as the start of the next step
             solver["ore_scale"] = res["P_used"]["W_ore"] / P["ref"]["W_ore"]; solver["W_coke"] = res["P_used"]["W_coke"]
         if change < tol:
             break
     if h is not None:
         res["hearth"] = h
+        res["hearth_loop"] = hist
     return res
+
+
+def calibrate_hearth(P, T_hm=None, Si=None, Mn=None, max_steps=6, verbose=True, report=None, **solver):
+    """v5: set the three hearth constants (eta_Si, eta_Mn, phi_rw) so that the coupled model gives the plant hot metal
+    (temperature, Si, Mn) for the charge of P (mode analyse). With the shaft result fixed the three constants follow in
+    closed form; the shaft is then solved again with the new hearth feedback, until both agree.
+    Returns (constants, result)."""
+    P = dict(P); P["heat_method"] = "coupled"
+    T_hm = T_hm or P.get("t_pig", 1723.0); Si = Si if Si is not None else 100 * P["pig"]["Si"]
+    Mn = Mn if Mn is not None else 100 * P["pig"]["Mn"]
+    res = None; consts = {k: P[k] for k in HEARTH_KEYS}
+    for step in range(max_steps):
+        res = solve_1d_with_hearth(P, "analyse", init=res, **solver)   # same outer loop as a normal run
+        f = combine([inflow(r) for r in _parts(res)])
+        Wp, Ws = f["Wp"], f["Ws"]; p = dict(DEFAULTS, **consts)
+        K = lambda dH: np.exp(-dH / (R * T_hm))
+        Si_kg, Mn_kg = Si / 100 * Wp, Mn / 100 * Wp
+        L_Si = Si_kg * Ws / (Wp * (f["SiO2_kg"] - Si_kg * M["SiO2"] / M["Si"]))
+        L_Mn = Mn_kg * Ws / (Wp * (f["MnO_kg"] - Mn_kg * M["MnO"] / M["Mn"]))
+        new = dict(eta_Si=L_Si / K(p["dH_Si"]), eta_Mn=L_Mn / K(p["dH_Mn"]))
+        # energy at T_hm with these Si, Mn -> phi
+        cpF = Wp * p["cp_metal"] + Ws * p["cp_slag"]
+        # heats needed at T_hm with the target Si and Mn
+        C = c_saturation(T_hm, Si, Mn)
+        need = (P.get("Q_hearth", p["Q_hearth"]) + f["nFe_FeO"] * p["dH_FeO"] / KCAL
+                + (Si_kg - f["Si_shaft_kg"]) / M["Si"] * p["dH_Si"] / KCAL + Mn_kg / M["Mn"] * p["dH_Mn"] / KCAL
+                + C / 100 * Wp / M["C"] * p["dH_C"] / KCAL + Ws * p["cp_slag"] * p["dT_slag"])
+        new["phi_rw"] = ((T_hm - f["t_in"]) * cpF + need) / (cpF * (f["T_rw"] - T_hm))     # outlet form (coupled)
+        h = res["hearth"]
+        msg = (f"calibration step {step + 1}: model {h['T_hm']:.1f} K, Si {h['Si']:.3f}, Mn {h['Mn']:.3f} % -> "
+               f"eta_Si {new['eta_Si']:.4g}, eta_Mn {new['eta_Mn']:.4g}, phi {new['phi_rw']:.4f}")
+        if verbose:
+            print("  " + msg)
+        if report is not None and report(msg) is False:
+            break
+        done = abs(h["T_hm"] - T_hm) < 2.0 and abs(h["Si"] - Si) < 0.02 and abs(h["Mn"] - Mn) < 0.02
+        consts = new; P.update(new)
+        if done:
+            break
+    return consts, res

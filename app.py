@@ -60,6 +60,9 @@ QFrame#nav {{ background: {p['bg1']}; border-right: 1px solid {p['line']}; }}
 QLabel#title {{ font-weight: 600; font-size: 10.5pt; }}
 QLabel#hint, QLabel#subtitle, QLabel#kpiTitle {{ color: {p['text2']}; }}
 QLabel#kpiValue {{ font-family: Consolas, "DejaVu Sans Mono", monospace; }}
+QFrame#kpicard {{ background: {p['bg1']}; border: 1px solid {p['line']}; border-radius: 6px; }}
+QLabel#kpiBig {{ font-size: 15pt; font-weight: 600; }}
+QLabel#navhead {{ color: {p['text2']}; font-size: 8.5pt; padding: 0 2px; }}
 QLabel#badge {{ color: {p['warn']}; font-weight: 600; }}
 QLabel#ok {{ color: {p['ok']}; }}
 QLabel#warn {{ color: {p['warn']}; }}
@@ -258,6 +261,26 @@ class SolverWorker(QObject):
 
 
 # ============================================================================= SETUP tabs
+class CalibrationWorker(QObject):
+    """Runs bfhearth.calibrate_hearth in a thread (a few minutes)."""
+    progress = Signal(str); finished = Signal(object); failed = Signal(str)
+
+    def __init__(self, P, solver):
+        super().__init__(); self.P, self.solver = P, solver; self._stop = False
+
+    def stop(self):
+        self._stop = True                      # stops after the current calibration step
+
+    def run(self):
+        try:
+            s = {k: self.solver[k] for k in ("n_grid", "drift_tol", "window", "max_iter")}
+            consts, res = bh.calibrate_hearth(self.P, verbose=False,
+                                              report=lambda t: (self.progress.emit(t), not self._stop)[1], **s)
+            self.finished.emit((consts, res))
+        except Exception:
+            self.failed.emit(traceback.format_exc())
+
+
 class FormTab(QWidget):
     """Groups of number fields (Operating Condition, Parameter, ...)."""
 
@@ -557,15 +580,21 @@ class ModelSolverTab(QWidget):
         info.setWordWrap(True); info.setObjectName("hint"); g.addWidget(info, 1, 0, 1, 2)
         # ---- heat balance method (hot metal temperature)
         box4 = QGroupBox("Heat balance method (hot metal temperature)"); f4 = QFormLayout(box4)
-        h4 = QLabel("<b>Paper</b>: the hearth pool energy balance (Muchi/Yagi shaft + hearth). <b>Rist</b>: the hot metal temperature "
-                    "closes the Rist heat balance of the zone below T_R (point P of the Rist diagram); in Estimate mode the ore "
-                    "rate is found so that it closes at the target temperature, and the coke from the carbon balance.")
+        h4 = QLabel("<b>Coupled (v5)</b>: the hearth pool energy balance, and what the hearth takes or gives is taken from or added "
+                    "to the bosh gas (heat picked up near the raceway, hearth CO at the hot metal temperature), so nothing is "
+                    "counted twice. In Estimate mode the ore rate is found so that the hot metal leaves at the target temperature. "
+                    "<b>Paper (v4)</b> and <b>Rist (v4)</b> are the methods of version 4, kept for comparison.")
         h4.setWordWrap(True); h4.setObjectName("hint"); f4.addRow(h4)
         self.method = QComboBox(); self.method.addItems(list(bc.HEAT_METHODS))
         self.method.currentIndexChanged.connect(lambda i: self.switch_changed("heat_method", list(bc.HEAT_METHODS.values())[i]))
         f4.addRow(QLabel("Method"), self.method)
         for f in bc.RIST_FIELDS:
             s = spin_for(f, self.model_changed); self.model_spins.append(s); lab = QLabel(f[1]); lab.setToolTip(f[8]); f4.addRow(lab, s)
+        self.consts = QLabel(); self.consts.setObjectName("hint"); self.consts.setWordWrap(True)
+        self.cal_btn = QPushButton("Calibrate the hearth to the plant data…"); self.cal_btn.clicked.connect(main.calibrate_hearth)
+        self.cal_btn.setToolTip("Runs the current case (Analyse, 1-D) a few times and sets the three hearth constants so that the "
+                                "hot metal temperature, Si and Mn match the plant values of the case (pig iron inputs). Takes a few minutes.")
+        f4.addRow(QLabel("Hearth constants (coupled)"), self.consts); f4.addRow(QLabel(""), self.cal_btn)
         g.addWidget(box4, 3, 0, 1, 2, Qt.AlignTop); g.setRowStretch(4, 1)
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(scroll(inner))
 
@@ -582,6 +611,8 @@ class ModelSolverTab(QWidget):
         for s in self.model_spins: setv(s, inp[s.field[0]] * s.field[3])
         for s in self.solver_spins: setv(s, sol[s.field[0]])
         for w in ws: w.blockSignals(False)
+        self.consts.setText(f"η_Si {inp.get('eta_Si', m.HEARTH_V5['eta_Si']):.4g} · η_Mn {inp.get('eta_Mn', m.HEARTH_V5['eta_Mn']):.4g} · "
+                            f"φ (raceway heat) {inp.get('phi_rw', m.HEARTH_V5['phi_rw']):.3f}")
         model = inp.get("model", "1967"); mode = self.main.case.get("mode", "analyse")
         self.version_info.setText(f"<b>Model {bc.MODEL_LABELS[model]}:</b> {bc.MODEL_HELP[model]}<br>"
                                   f"<b>Mode {bc.MODE_LABELS[mode]}:</b> {bc.MODE_HELP[mode]}")
@@ -712,8 +743,13 @@ class SetupPage(QWidget):
         self.operation = FormTab(main, bc.OPERATION_FIELDS, intro="Blast, injection (rate and analysis in the Burden tab) and top "
                                  "pressure. The raceway gas and flame temperature are calculated from these.")
         self.parameter = ParameterTab(main); self.model = ModelSolverTab(main)
-        for w, name in [(self.overview, "Furnace && Streams"), (self.furnace, "1 · Furnace"), (self.burden, "2 · Burden"),
-                        (self.operation, "3 · Tuyeres && Raceway"), (self.parameter, "4 · Parameter"), (self.model, "5 · Model && Solver")]:
+        adv = QWidget(); al = QVBoxLayout(adv); al.setContentsMargins(0, 0, 0, 0)
+        note = QLabel("You normally do not need to change anything here: the presets set it. Bed and particle data, model "
+                      "switches, the heat balance method and the solver.")
+        note.setObjectName("hint"); note.setWordWrap(True); al.addWidget(note)
+        sub = QTabWidget(); sub.addTab(self.model, "Model && solver"); sub.addTab(self.parameter, "Bed && particles"); al.addWidget(sub, 1)
+        for w, name in [(self.overview, "Overview"), (self.furnace, "Furnace"), (self.burden, "Burden"),
+                        (self.operation, "Tuyeres"), (adv, "Advanced")]:
             self.tabs.addTab(w, name)
         self.tabs.currentChanged.connect(lambda i: self.overview.refresh() if i == 0 else None)
         lay = QVBoxLayout(self); lay.setContentsMargins(16, 10, 16, 10); lay.addWidget(self.tabs)
@@ -845,112 +881,146 @@ def plot_2d_or_note(fig, res):
                  "shape and the r–z maps.", ha="center", va="center", fontsize=11, wrap=True)
 
 
+HEADLINE = [("Pig iron rate", "t/hr"), ("Hot metal T", ""), ("Hot metal C / Si / Mn", ""), ("Top gas temperature", ""),
+            ("CO utilisation", ""), ("Carbon ratio", ""), ("Ore / coke rate", ""), ("Pressure drop", ""), ("Melting starts", "")]
+
+
+def headline_kpis(k):
+    """The few numbers shown as cards on the Overview (picked from the full KPI list by their title)."""
+    out = []
+    for key, _ in HEADLINE:
+        for title, value in k:
+            if title.startswith(key):
+                out.append((title.split(" (")[0], value)); break
+    return out
+
+
+class KpiCard(QFrame):
+    def __init__(self):
+        super().__init__(); self.setObjectName("kpicard")
+        lay = QVBoxLayout(self); lay.setContentsMargins(12, 8, 12, 8); lay.setSpacing(2)
+        self.value = QLabel("–"); self.value.setObjectName("kpiBig"); self.title = QLabel(""); self.title.setObjectName("kpiTitle")
+        self.title.setWordWrap(True); lay.addWidget(self.value); lay.addWidget(self.title)
+
+    def set(self, title, value):
+        self.title.setText(title); self.value.setText(value); self.setVisible(bool(title))
+
+
+class PlotSwitcher(QWidget):
+    """One plot area with a drop-down to choose the plot (replaces many tabs)."""
+    def __init__(self, items, figsize=(13, 5.8), extra=None):
+        super().__init__()
+        self.items = items                                    # [(name, fn(fig, res), figsize)]
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 8, 0, 0)
+        row = QHBoxLayout(); row.addWidget(QLabel("Show"))
+        self.box = QComboBox(); self.box.addItems([n for n, _, _ in items]); self.box.setMinimumWidth(260)
+        row.addWidget(self.box)
+        if extra is not None: row.addWidget(extra)
+        row.addStretch(1); lay.addLayout(row)
+        self.stack = QStackedWidget(); self.panels = []
+        for _, _, size in items:
+            p = PlotPanel(figsize=size); self.panels.append(p); self.stack.addWidget(p)
+        lay.addWidget(self.stack, 1)
+        self.box.currentIndexChanged.connect(self.stack.setCurrentIndex)
+
+    def current(self):
+        i = self.box.currentIndex(); return self.items[i][0], self.items[i][1], self.panels[i]
+
+
 class ResultPage(QWidget):
+    """Results in six tabs: Overview · Inside the furnace · 2-D · Balances · Hearth & Rist · Compare."""
     def __init__(self, main):
         super().__init__()
         self.main = main
         lay = QVBoxLayout(self); lay.setContentsMargins(16, 10, 16, 10)
-        top = QHBoxLayout(); top.addWidget(QLabel("Showing run"))
-        self.run_box = QComboBox(); self.run_box.setMinimumWidth(340); self.run_box.currentIndexChanged.connect(self.show_run)
+        top = QHBoxLayout(); top.addWidget(QLabel("Run"))
+        self.run_box = QComboBox(); self.run_box.setMinimumWidth(380); self.run_box.currentIndexChanged.connect(self.show_run)
         top.addWidget(self.run_box); top.addStretch(1)
-        for text, fn in [("Save plot as PNG", self.save_png), ("Export to Excel", self.export_excel), ("Load these inputs into Setup", self.load_inputs)]:
-            b = QPushButton(text); b.setObjectName("secondary"); b.clicked.connect(fn); top.addWidget(b)
+        more = QToolButton(); more.setText("Export ▾"); more.setPopupMode(QToolButton.InstantPopup); mm = QMenu(more)
+        mm.addAction("Save this plot as PNG…", self.save_png); mm.addAction("Export everything to Excel…", self.export_excel)
+        mm.addSeparator(); mm.addAction("Load these inputs into Setup", self.load_inputs)
+        more.setMenu(mm); top.addWidget(more)
         lay.addLayout(top)
         self.tabs = QTabWidget(); lay.addWidget(self.tabs, 1)
-        # summary
-        summ = QWidget(); sl = QHBoxLayout(summ); sl.setContentsMargins(0, 10, 0, 0)
-        left = QWidget(); left.setFixedWidth(330); kf = QFormLayout(left); kf.setVerticalSpacing(9); kf.setContentsMargins(0, 0, 12, 0)
-        self.kpi = []
-        for i in range(26):
-            t = QLabel(); t.setObjectName("kpiTitle"); v = QLabel(); v.setObjectName("kpiValue"); v.setAlignment(Qt.AlignRight)
-            v.setWordWrap(True); kf.addRow(t, v); self.kpi.append((t, v))
-        sl.addWidget(left)
-        self.summary_plot = PlotPanel(figsize=(10, 4.8)); sl.addWidget(self.summary_plot, 1)
-        self.tabs.addTab(summ, "Summary")
-        self.plots = {}
         self.measured = None; self.measured_name = ""
-        for name, fn, size in [("Temperatures && Gas", bp.plot_temperatures_gas, (13, 5.6)), ("Flow && Pressure", bp.plot_flow, (13, 5.6)),
-                               ("Reactions", bp.plot_rates, (12, 5.6)),
-                               ("Burden", lambda fig, res: bp.plot_burden(fig, res, self.measured), (13, 6.0)),
-                               ("All-in-One", bp.plot_all_in_one, (9, 9.5)),
-                               ("Furnace Maps", bp.plot_maps, (13, 6.2)),
-                               ("2-D Rings", plot_2d_or_note, (14, 11)),
-                               ("Rist Diagram", lambda fig, res: __import__("bfrist").plot_rist(fig, res), (14, 7)),
-                               ("Furnace && Streams", lambda fig, res: bp.plot_schematic(fig, res["P_used"], res, res.get("dim", "1D")), (13, 8.6))]:
-            p = PlotPanel(figsize=size); self.plots[name] = (p, fn)
-            if name == "Burden":
-                self.tabs.addTab(self.burden_tab(p), name)
-            else:
-                self.tabs.addTab(p, name)
-        # balance
-        bal = QWidget(); bl = QHBoxLayout(bal)
-        self.bal_table = QTableWidget(0, 2); self.bal_table.setHorizontalHeaderLabels(["Check", "Value"])
-        self.bc_table = QTableWidget(0, 3); self.bc_table.setHorizontalHeaderLabels(["Boundary condition", "Value", "Unit"])
-        for t in (self.bal_table, self.bc_table):
-            t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); t.verticalHeader().setVisible(False)
-            t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0); ll.addWidget(card(self.bal_table, "Carbon and energy balance"))
-        expl = QLabel("A small <b>carbon error in the zone</b> (well below 1 %) shows that the equations were integrated correctly. "
-                      "The difference to the <b>overall balance</b> shows how far the reduction is from complete. "
-                      "The <b>energy error</b> compares the heat the gas gives with the heat the solids take (a few % is normal for this model).")
-        expl.setWordWrap(True); expl.setObjectName("hint"); ll.addWidget(expl)
-        bl.addWidget(left, 1); bl.addWidget(card(self.bc_table, "Boundary conditions used"), 1)
-        self.tabs.addTab(bal, "Balance Check")
-        # hearth and rings tables
-        ht = QWidget(); hl = QHBoxLayout(ht)
-        self.hearth_table = QTableWidget(0, 2); self.hearth_table.setHorizontalHeaderLabels(["Hearth result", "Value"])
-        self.ring_table = QTableWidget(0, 0)
-        for t in (self.hearth_table, self.ring_table):
-            t.verticalHeader().setVisible(False); t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.hearth_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        hl.addWidget(card(self.hearth_table, "Hearth (liquid pool)"), 1); hl.addWidget(card(self.ring_table, "Rings of the 2-D model (1 = centre)"), 2)
-        self.tabs.addTab(ht, "Hearth && Rings")
-        # mass and energy balance: block diagrams (C, Fe, O, energy) + table
-        mb = QWidget(); ml = QVBoxLayout(mb); ml.setContentsMargins(0, 0, 0, 0)
-        sp = QSplitter(Qt.Vertical)
-        bp_panel = PlotPanel(figsize=(14, 12)); self.plots["Mass && Energy Balance"] = (bp_panel, bp.plot_balance)
+        # ---- 1. overview: cards + main profiles + all numbers
+        ov = QWidget(); ol = QVBoxLayout(ov); ol.setContentsMargins(0, 10, 0, 0)
+        grid = QGridLayout(); grid.setSpacing(8); self.cards = []
+        for i in range(len(HEADLINE)):
+            c = KpiCard(); self.cards.append(c); grid.addWidget(c, i // 5, i % 5)
+        ol.addLayout(grid)
+        split = QSplitter(Qt.Horizontal)
+        self.summary_plot = PlotPanel(figsize=(10, 4.6)); split.addWidget(self.summary_plot)
+        self.kpi_table = QTableWidget(0, 2); self.kpi_table.setHorizontalHeaderLabels(["All results", ""])
+        self.kpi_table.verticalHeader().setVisible(False); self.kpi_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.kpi_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.kpi_table.setMinimumWidth(320)
+        split.addWidget(self.kpi_table); split.setStretchFactor(0, 3); split.setStretchFactor(1, 1)
+        ol.addWidget(split, 1)
+        self.tabs.addTab(ov, "Overview")
+        # ---- 2. inside the furnace: one plot area, choose the plot
+        meas = QToolButton(); meas.setText("Measured data ▾"); meas.setPopupMode(QToolButton.InstantPopup); me = QMenu(meas)
+        me.addAction("Load measured data (CSV)…", self.load_measured); me.addAction("Clear measured data", self.clear_measured)
+        me.addAction("Save empty CSV template…", self.save_measured_template); meas.setMenu(me)
+        self.inside = PlotSwitcher([
+            ("Temperatures, reduction and gas", bp.plot_temperatures_gas, (13, 5.6)),
+            ("Furnace and streams", lambda fig, res: bp.plot_schematic(fig, res["P_used"], res, res.get("dim", "1D")), (13, 8.6)),
+            ("Gas flow and pressure", bp.plot_flow, (13, 5.6)),
+            ("Reaction rates", bp.plot_rates, (12, 5.6)),
+            ("Burden (phases in the ore)", lambda fig, res: bp.plot_burden(fig, res, self.measured), (13, 6.0)),
+            ("Furnace maps", bp.plot_maps, (13, 6.2)),
+            ("All profiles in one", bp.plot_all_in_one, (9, 9.5))], extra=meas)
+        iw = QWidget(); il = QVBoxLayout(iw); il.setContentsMargins(0, 0, 0, 0); il.addWidget(self.inside, 1)
+        self.meas_label = QLabel(""); self.meas_label.setObjectName("hint"); self.meas_label.setWordWrap(True); il.addWidget(self.meas_label)
+        self.meas_table = QTableWidget(0, 0); self.meas_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.meas_table.verticalHeader().setVisible(False); self.meas_table.setVisible(False); self.meas_table.setMaximumHeight(180)
+        il.addWidget(self.meas_table)
+        self.inside.box.currentIndexChanged.connect(lambda _: self.draw_current())
+        self.tabs.addTab(iw, "Inside the furnace")
+        # ---- 3. 2-D
+        tw = QWidget(); tl = QVBoxLayout(tw); tl.setContentsMargins(0, 8, 0, 0); sp2 = QSplitter(Qt.Vertical)
+        self.plot2d = PlotPanel(figsize=(14, 11)); sp2.addWidget(self.plot2d)
+        self.ring_table = QTableWidget(0, 0); self.ring_table.verticalHeader().setVisible(False)
+        self.ring_table.setEditTriggers(QAbstractItemView.NoEditTriggers); sp2.addWidget(card(self.ring_table, "Rings (1 = centre)"))
+        sp2.setStretchFactor(0, 4); sp2.setStretchFactor(1, 1); tl.addWidget(sp2)
+        self.tabs.addTab(tw, "2-D")
+        # ---- 4. balances
+        bw = QWidget(); bl = QVBoxLayout(bw); bl.setContentsMargins(0, 8, 0, 0); sp = QSplitter(Qt.Vertical)
+        self.bal_plot = PlotPanel(figsize=(14, 12)); sp.addWidget(self.bal_plot)
+        low = QWidget(); ll = QHBoxLayout(low); ll.setContentsMargins(0, 0, 0, 0)
         self.bal_table = QTableWidget(0, 6)
         self.bal_table.setHorizontalHeaderLabels(["Balance", "In / out", "Stream", "Value", "Unit", "% of input"])
         self.bal_table.verticalHeader().setVisible(False); self.bal_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.bal_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        sp.addWidget(bp_panel); sp.addWidget(card(self.bal_table, "Balance table (whole furnace)"))
-        sp.setStretchFactor(0, 3); sp.setStretchFactor(1, 2)
-        ml.addWidget(sp)
-        self.tabs.addTab(mb, "Mass && Energy Balance")
-        # compare
-        cmpw = QWidget(); cl = QHBoxLayout(cmpw)
+        self.check_table = QTableWidget(0, 2); self.check_table.setHorizontalHeaderLabels(["Model checks", "Value"])
+        self.check_table.verticalHeader().setVisible(False); self.check_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.check_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        ll.addWidget(card(self.bal_table, "Whole furnace (C, Fe, O, energy)"), 3); ll.addWidget(card(self.check_table, "Model checks"), 2)
+        sp.addWidget(low); sp.setStretchFactor(0, 3); sp.setStretchFactor(1, 2); bl.addWidget(sp)
+        self.tabs.addTab(bw, "Balances")
+        # ---- 5. hearth and Rist
+        hw = QWidget(); hl = QHBoxLayout(hw); hl.setContentsMargins(0, 8, 0, 0)
+        self.hearth_table = QTableWidget(0, 2); self.hearth_table.setHorizontalHeaderLabels(["Hearth", "Value"])
+        self.hearth_table.verticalHeader().setVisible(False); self.hearth_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.hearth_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.hearth_table.setMaximumWidth(460)
+        hl.addWidget(card(self.hearth_table, "Hearth (liquid pool)"))
+        self.rist_plot = PlotPanel(figsize=(14, 7)); hl.addWidget(self.rist_plot, 1)
+        self.tabs.addTab(hw, "Hearth && Rist")
+        # ---- 6. compare
+        cmpw = QWidget(); cl = QHBoxLayout(cmpw); cl.setContentsMargins(0, 8, 0, 0)
         self.cmp_list = QListWidget(); self.cmp_list.setMaximumWidth(320); self.cmp_list.itemChanged.connect(self.draw_compare)
         side = QWidget(); sdl = QVBoxLayout(side); sdl.setContentsMargins(0, 0, 0, 0)
         sdl.addWidget(QLabel("Tick the runs to compare:")); sdl.addWidget(self.cmp_list, 1)
-        self.cmp_table = QTableWidget(0, 0); self.cmp_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.cmp_table.setMaximumHeight(300)
-        sdl.addWidget(self.cmp_table)
-        self.cmp_plot = PlotPanel(figsize=(12, 5.6))
-        cl.addWidget(side); cl.addWidget(self.cmp_plot, 1)
+        self.cmp_plant = QCheckBox("show the plant / paper values"); self.cmp_plant.setChecked(True)
+        self.cmp_plant.toggled.connect(self.draw_compare); sdl.addWidget(self.cmp_plant)
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
+        self.cmp_table = QTableWidget(0, 0); self.cmp_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.cmp_table.setMaximumHeight(320)
+        self.cmp_plot = PlotPanel(figsize=(12, 5.6)); rl.addWidget(self.cmp_table); rl.addWidget(self.cmp_plot, 1)
+        cl.addWidget(side); cl.addWidget(right, 1)
         self.tabs.addTab(cmpw, "Compare")
         self.tabs.currentChanged.connect(lambda _: self.draw_current())
         self.drawn = set()
 
-    def burden_tab(self, plot):
-        """Burden plot + measured data (furnace dissection, probe samples) to check the shrinking core picture."""
-        w = QWidget(); lay = QVBoxLayout(w); lay.setContentsMargins(0, 6, 0, 0)
-        bar = QHBoxLayout()
-        for text, fn in [("Load measured data (CSV)…", self.load_measured), ("Clear measured data", self.clear_measured),
-                         ("Save empty CSV template…", self.save_measured_template)]:
-            b = QPushButton(text); b.setObjectName("secondary"); b.clicked.connect(fn); bar.addWidget(b)
-        self.meas_label = QLabel("No measured data loaded. " + m.MEASURED_HELP); self.meas_label.setObjectName("hint")
-        self.meas_label.setWordWrap(True); bar.addWidget(self.meas_label, 1)
-        lay.addLayout(bar)
-        split = QSplitter(Qt.Vertical); split.addWidget(plot)
-        self.meas_table = QTableWidget(0, 0); self.meas_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.meas_table.verticalHeader().setVisible(False); self.meas_table.setVisible(False)
-        split.addWidget(self.meas_table); split.setStretchFactor(0, 4); split.setStretchFactor(1, 1)
-        lay.addWidget(split, 1)
-        note = QLabel("The phases come from f_s with the model's stages (Fe₂O₃ → Fe₃O₄ → FeO → Fe one after another). "
-                      "The dashed circle is the unreacted core that the rate equation R1 uses, (1 − f_s)^⅓. "
-                      "Measured phases or f_s from a dissected furnace or probe samples test the shrinking core model.")
-        note.setWordWrap(True); note.setObjectName("hint"); lay.addWidget(note)
-        return w
-
+    # ---------- measured burden data
     def load_measured(self):
         path, _ = QFileDialog.getOpenFileName(self, "Load measured data", "", "CSV file (*.csv);;All files (*)")
         if not path: return
@@ -973,10 +1043,9 @@ class ResultPage(QWidget):
     def refresh_measured(self):
         run = self.current()
         if self.measured is None:
-            self.meas_label.setText("No measured data loaded. " + m.MEASURED_HELP); self.meas_table.setVisible(False)
+            self.meas_label.setText(""); self.meas_table.setVisible(False)
         else:
-            self.meas_label.setText(f"Measured data: {self.measured_name} ({len(self.measured)} points, columns "
-                                    f"{', '.join(c for c in self.measured.columns if c != 'z')}).")
+            self.meas_label.setText(f"Measured data: {self.measured_name} ({len(self.measured)} points) — shown on the Burden plot.")
             if run is not None:
                 df = m.compare_measured(run[2], self.measured)
                 self.meas_table.setColumnCount(len(df.columns)); self.meas_table.setRowCount(len(df))
@@ -988,8 +1057,9 @@ class ResultPage(QWidget):
                         self.meas_table.setItem(i, j, it)
                 self.meas_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
                 self.meas_table.setVisible(len(df) > 0)
-        self.drawn.discard("Burden"); self.draw_current()
+        self.drawn = {d for d in self.drawn if not d.startswith("inside:Burden")}; self.draw_current()
 
+    # ---------- runs
     def add_run(self, label):
         self.run_box.blockSignals(True); self.run_box.addItem(label); self.run_box.blockSignals(False)
         it = QListWidgetItem(label); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Checked)
@@ -1000,61 +1070,78 @@ class ResultPage(QWidget):
         i = self.run_box.currentIndex()
         return self.main.runs[i] if 0 <= i < len(self.main.runs) else None
 
+    @staticmethod
+    def _fill(table, rows, align_right=(1,), bold_rows=()):
+        table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, c in enumerate(row):
+                it = QTableWidgetItem(str(c))
+                if j in align_right: it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if i in bold_rows:
+                    f = it.font(); f.setBold(True); it.setFont(f)
+                table.setItem(i, j, it)
+
     def show_run(self, *_):
         run = self.current()
         if run is None: return
         label, case, res = run
-        k = bf2d.kpis(res) if res.get("dim") == "2D" else bc.kpis(res)
+        is2d = res.get("dim") == "2D"
+        k = bf2d.kpis(res) if is2d else bc.kpis(res)
+        for c, (t, v) in zip(self.cards, headline_kpis(k) + [("", "")] * len(self.cards)):
+            c.set(t, v)
+        self._fill(self.kpi_table, k)
+        bp.plot_summary(self.summary_plot.fig, res); self.summary_plot.draw()
+        self.tabs.setTabVisible(2, is2d) if hasattr(self.tabs, "setTabVisible") else None
         rows = bh.hearth_table(res["hearth"]) if res.get("hearth") else [("Hearth model", "off (pig iron inputs used)")]
-        self.hearth_table.setRowCount(len(rows))
-        for i, (a, b) in enumerate(rows):
-            self.hearth_table.setItem(i, 0, QTableWidgetItem(a)); it = QTableWidgetItem(b)
-            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter); self.hearth_table.setItem(i, 1, it)
+        self._fill(self.hearth_table, rows)
         try:
             brows = bfbalance.balance_rows(res)
         except Exception as e:
             brows = [("error", "", str(e), float("nan"), "", float("nan"))]
-        self.bal_table.setRowCount(len(brows))
+        cells, bold = [], []
         for i, (bal, d, name, v, unit, pct) in enumerate(brows):
-            cells = [bal, d, name, "" if v != v else (f"{v:+.2f}" if d == "closure" else f"{v:.2f}"), unit,
-                     "" if pct != pct else f"{pct:.1f}"]
-            for j, c in enumerate(cells):
-                it = QTableWidgetItem(c)
-                if j in (3, 5): it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                if d in ("total in", "total out", "closure"):
-                    f = it.font(); f.setBold(True); it.setFont(f)
-                self.bal_table.setItem(i, j, it)
-        rt = bf2d.ring_table(res) if res.get("dim") == "2D" else []
+            cells.append([bal, d, name, "" if v != v else (f"{v:+.2f}" if d == "closure" else f"{v:.2f}"), unit,
+                          "" if pct != pct else f"{pct:.1f}"])
+            if d in ("total in", "total out", "closure"): bold.append(i)
+        self._fill(self.bal_table, cells, align_right=(3, 5), bold_rows=bold)
+        try:
+            chk = bfbalance.model_checks(res)
+        except Exception as e:
+            chk = [("error", str(e))]
+        self._fill(self.check_table, chk)
+        rt = bf2d.ring_table(res) if is2d else []
         cols = list(rt[0].keys()) if rt else ["1-D run: no rings"]
         self.ring_table.setColumnCount(len(cols)); self.ring_table.setRowCount(len(rt)); self.ring_table.setHorizontalHeaderLabels(cols)
         for i, row in enumerate(rt):
             for j, c in enumerate(cols):
                 v = row[c]; it = QTableWidgetItem(f"{v:.0f}" if c == "ring" else f"{v:.3g}" if abs(v) < 100 else f"{v:.0f}")
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter); self.ring_table.setItem(i, j, it)
-        for i, (t, v) in enumerate(self.kpi):
-            title, value = k[i] if i < len(k) else ("", "")
-            t.setText(title); v.setText(value); t.setVisible(bool(title)); v.setVisible(bool(title))
-        bp.plot_summary(self.summary_plot.fig, res); self.summary_plot.draw()
         self.drawn = set()
-        rows = list(m.conservation_checks(res).items()); self.bal_table.setRowCount(len(rows))
-        for i, (k, v) in enumerate(rows):
-            self.bal_table.setItem(i, 0, QTableWidgetItem(k))
-            it = QTableWidgetItem(f"{v:.3f}" if abs(v) < 1e4 else f"{v:.4e}"); it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self.bal_table.setItem(i, 1, it)
-        df = bc.boundary_check(case); self.bc_table.setRowCount(len(df))
-        for i, r in df.iterrows():
-            self.bc_table.setItem(i, 0, QTableWidgetItem(r["quantity"]))
-            it = QTableWidgetItem(f"{r['value']:.4g}"); it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter); self.bc_table.setItem(i, 1, it)
-            self.bc_table.setItem(i, 2, QTableWidgetItem(r["unit"]))
         self.draw_current(); self.draw_compare()
         if self.measured is not None: self.refresh_measured()
 
+    def _target(self):
+        """(key, fn, panel) of the plot on the visible tab, or None."""
+        i = self.tabs.currentIndex(); name = self.tabs.tabText(i)
+        if name == "Overview": return "overview", bp.plot_summary, self.summary_plot
+        if name == "Inside the furnace":
+            n, fn, p = self.inside.current(); return "inside:" + n, fn, p
+        if name == "2-D": return "2d", plot_2d_or_note, self.plot2d
+        if name == "Balances": return "balance", bp.plot_balance, self.bal_plot
+        if name.startswith("Hearth"): return "rist", lambda fig, res: __import__("bfrist").plot_rist(fig, res), self.rist_plot
+        if name == "Compare": return "compare", lambda fig, res: bp.plot_compare(fig, self.compare_runs()), self.cmp_plot
+        return None
+
     def draw_current(self):
-        run = self.current()
-        if run is None: return
-        name = self.tabs.tabText(self.tabs.currentIndex())
-        if name in self.plots and name not in self.drawn:
-            p, fn = self.plots[name]; fn(p.fig, run[2]); p.draw(); self.drawn.add(name)
+        run = self.current(); t = self._target()
+        if run is None or t is None: return
+        key, fn, p = t
+        if key not in self.drawn:
+            try:
+                fn(p.fig, run[2])
+            except Exception as e:
+                p.fig.clear(); p.fig.text(0.5, 0.5, f"This plot is not available for this run:\n{e}", ha="center", va="center")
+            p.draw(); self.drawn.add(key)
 
     def compare_runs(self):
         runs = [self.main.runs[i][::2] for i in range(self.cmp_list.count())
@@ -1064,37 +1151,33 @@ class ResultPage(QWidget):
     def draw_compare(self, *_):
         runs = self.compare_runs()
         bp.plot_compare(self.cmp_plot.fig, runs)
-        self.cmp_plot.draw()
+        self.cmp_plot.draw(); self.drawn.add("compare")
         self.cmp_table.clear()
-        if runs:
-            runs = [(lab.split(" · ")[0], r) for lab, r in runs]
-            rows = [k for k, _ in bc.compare_kpis(runs[0][1])]
-            self.cmp_table.setRowCount(len(rows)); self.cmp_table.setColumnCount(len(runs))
-            self.cmp_table.setVerticalHeaderLabels(rows); self.cmp_table.setHorizontalHeaderLabels([lab.split(" · ")[0] for lab, _ in runs])
-            for j, (_, res) in enumerate(runs):
-                for i, (_, v) in enumerate(bc.compare_kpis(res)):
-                    self.cmp_table.setItem(i, j, QTableWidgetItem(v))
+        cols = []
+        if self.cmp_plant.isChecked() and runs:
+            cols.append(("Plant / paper", bc.plant_kpis(runs[0][1]["P_used"])))
+        cols += [(lab.split(" · ")[0], bc.compare_kpis(r)) for lab, r in runs]
+        if not cols: return
+        rows = [kk for kk, _ in bc.compare_kpis(runs[0][1])] if runs else [kk for kk, _ in cols[0][1]]
+        self.cmp_table.setRowCount(len(rows)); self.cmp_table.setColumnCount(len(cols))
+        self.cmp_table.setVerticalHeaderLabels(rows); self.cmp_table.setHorizontalHeaderLabels([c for c, _ in cols])
+        for j, (_, vals) in enumerate(cols):
+            d = dict(vals)
+            for i, r in enumerate(rows):
+                self.cmp_table.setItem(i, j, QTableWidgetItem(d.get(r, "–")))
 
     def current_figure(self):
-        name = self.tabs.tabText(self.tabs.currentIndex())
-        if name == "Summary": return self.summary_plot.fig
-        if name == "Compare": return self.cmp_plot.fig
-        if name in self.plots: return self.plots[name][0].fig
-        return None
+        t = self._target(); return t[2].fig if t else None
 
     def save_png(self):
-        fig = self.current_figure(); run = self.current()
-        if fig is None or run is None:
-            QMessageBox.information(self, APP_NAME, "This tab has no plot. Choose a plot tab first."); return
-        name = self.tabs.tabText(self.tabs.currentIndex())
-        path, _ = QFileDialog.getSaveFileName(self, "Save plot", f"{name.replace('&&', 'and').replace(' ', '_')}.png", "PNG image (*.png)")
+        t = self._target(); run = self.current()
+        if t is None or run is None:
+            QMessageBox.information(self, APP_NAME, "Choose a tab with a plot first."); return
+        key, fn, p = t
+        path, _ = QFileDialog.getSaveFileName(self, "Save plot", f"{key.replace('inside:', '').replace(' ', '_')}.png", "PNG image (*.png)")
         if not path: return
         with bp.theme(False):                        # plots for reports are always saved light
-            f = Figure(figsize=fig.get_size_inches())
-            if name == "Summary": bp.plot_summary(f, run[2])
-            elif name == "Compare": bp.plot_compare(f, self.compare_runs())
-            else: self.plots[name][1](f, run[2])
-            f.savefig(path, dpi=200, bbox_inches="tight")
+            f = Figure(figsize=p.fig.get_size_inches()); fn(f, run[2]); f.savefig(path, dpi=200, bbox_inches="tight")
 
     def redraw_all(self):
         """Draw everything again (after a theme change)."""
@@ -1128,20 +1211,8 @@ class MainWindow(QMainWindow):
         # ---- top bar
         bar = QFrame(); bar.setObjectName("topbar"); bl = QHBoxLayout(bar); bl.setContentsMargins(14, 7, 14, 7); bl.setSpacing(8)
         t = QLabel(APP_NAME); t.setObjectName("title"); bl.addWidget(t)
-        sub = QLabel("Muchi (1967) · Yagi & Muchi (1970) · shaft + hearth"); sub.setObjectName("subtitle"); bl.addWidget(sub); bl.addStretch(1)
-        bl.addWidget(QLabel("Model")); self.dim_box = QComboBox(); self.dim_box.addItems(list(bc.DIM_LABELS.values()))
-        self.dim_box.setToolTip("1-D: one column (values change only with height).\n2-D: rings from the centre to the wall, each a full "
-                                "column; the blast is shared so that all rings have the same pressure drop.")
-        self.dim_box.currentIndexChanged.connect(self.dim_changed); bl.addWidget(self.dim_box)
-        bl.addWidget(QLabel("Mode")); self.mode_box = QComboBox(); self.mode_box.addItems(list(bc.MODE_LABELS.values()))
-        self.mode_box.setToolTip("\n\n".join(f"{bc.MODE_LABELS[k]}: {bc.MODE_HELP[k]}" for k in m.MODES))
-        self.mode_box.currentIndexChanged.connect(self.mode_changed); bl.addWidget(self.mode_box)
-        bl.addWidget(QLabel("Chemistry")); self.model_box = QComboBox(); self.model_box.addItems(list(bc.MODEL_LABELS.values()))
-        self.model_box.setToolTip("\n\n".join(f"{bc.MODEL_LABELS[k]}: {bc.MODEL_HELP[k]}" for k in m.MODELS))
-        self.model_box.currentIndexChanged.connect(self.model_changed); bl.addWidget(self.model_box); bl.addSpacing(10)
-        bl.addWidget(QLabel("Theme")); self.theme_box = QComboBox(); self.theme_box.addItems(["System", "Light", "Dark"]); bl.addWidget(self.theme_box)
-        bl.addSpacing(10)
-        bl.addWidget(QLabel("Case")); self.name = QLineEdit(); self.name.setFixedWidth(220)
+        sub = QLabel(f"v{bc.APP_VERSION} · Muchi (1967) · Yagi & Muchi (1970)"); sub.setObjectName("subtitle"); bl.addWidget(sub); bl.addStretch(1)
+        bl.addWidget(QLabel("Case")); self.name = QLineEdit(); self.name.setFixedWidth(240)
         self.name.textEdited.connect(lambda s: self.case.__setitem__("name", s)); bl.addWidget(self.name)
         pre = QToolButton(); pre.setText("Preset"); pre.setPopupMode(QToolButton.InstantPopup); menu = QMenu(pre)
         menu.addAction("B.F. (A) — 1967 plant data (current mode and model)", lambda: self.load_preset("A"))
@@ -1153,16 +1224,37 @@ class MainWindow(QMainWindow):
         root.addWidget(bar)
         body = QHBoxLayout(); body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0); root.addLayout(body, 1)
         # ---- left navigation
-        nav = QFrame(); nav.setObjectName("nav"); nav.setFixedWidth(170); nl = QVBoxLayout(nav); nl.setContentsMargins(0, 12, 0, 12); nl.setSpacing(2)
+        nav = QFrame(); nav.setObjectName("nav"); nav.setFixedWidth(220); nl = QVBoxLayout(nav); nl.setContentsMargins(0, 12, 0, 12); nl.setSpacing(2)
         self.nav_group = QButtonGroup(self); self.nav_buttons = []
         for i, name in enumerate(["Setup", "Progress", "Result"]):
             b = QPushButton(name); b.setObjectName("navbtn"); b.setCheckable(True); self.nav_group.addButton(b, i)
             b.clicked.connect(lambda _, k=i: self.go(k)); nl.addWidget(b); self.nav_buttons.append(b)
+        nl.addSpacing(14)
+        rs = QVBoxLayout(); rs.setContentsMargins(12, 0, 12, 0); rs.setSpacing(3); nl.addLayout(rs)
+        def head(text):
+            lab = QLabel(text); lab.setObjectName("navhead"); rs.addSpacing(6); rs.addWidget(lab)
+        head("MODEL"); self.dim_box = QComboBox(); self.dim_box.addItems(list(bc.DIM_LABELS.values()))
+        self.dim_box.setToolTip("1-D: one column (values change only with height).\n2-D: rings from the centre to the wall, each a full "
+                                "column; the blast is shared so that all rings have the same pressure drop.")
+        self.dim_box.currentIndexChanged.connect(self.dim_changed); rs.addWidget(self.dim_box)
+        head("MODE"); self.mode_box = QComboBox(); self.mode_box.addItems(list(bc.MODE_LABELS.values()))
+        self.mode_box.setToolTip("\n\n".join(f"{bc.MODE_LABELS[k]}: {bc.MODE_HELP[k]}" for k in m.MODES))
+        self.mode_box.currentIndexChanged.connect(self.mode_changed); rs.addWidget(self.mode_box)
+        head("CHEMISTRY"); self.model_box = QComboBox(); self.model_box.addItems(list(bc.MODEL_LABELS.values()))
+        self.model_box.setToolTip("\n\n".join(f"{bc.MODEL_LABELS[k]}: {bc.MODEL_HELP[k]}" for k in m.MODELS))
+        self.model_box.currentIndexChanged.connect(self.model_changed); rs.addWidget(self.model_box)
+        head("SOLUTION LOSS"); self.kin_box = QComboBox(); self.kin_box.addItems(list(bc.KINETICS)); self.kin_box.setToolTip(bc.KINETICS_HELP)
+        self.kin_box.currentIndexChanged.connect(self.kinetics_changed); rs.addWidget(self.kin_box)
+        for b_ in (self.dim_box, self.mode_box, self.model_box, self.kin_box):
+            b_.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); b_.setMinimumContentsLength(12)
         nl.addStretch(1)
         btns = QVBoxLayout(); btns.setContentsMargins(12, 0, 12, 0); btns.setSpacing(6); nl.addLayout(btns)
         chk = QPushButton("Check inputs"); chk.clicked.connect(self.check_boundaries); btns.addWidget(chk)
         self.run_btn = QPushButton("Run"); self.run_btn.setObjectName("run"); self.run_btn.clicked.connect(self.run_or_stop)
         btns.addWidget(self.run_btn)
+        th = QHBoxLayout(); tl_ = QLabel("Theme"); tl_.setObjectName("hint"); th.addWidget(tl_)
+        self.theme_box = QComboBox(); self.theme_box.addItems(["System", "Light", "Dark"]); th.addWidget(self.theme_box, 1)
+        btns.addSpacing(6); btns.addLayout(th)
         self.status = QLabel("Inputs valid"); self.status.setObjectName("hint")
         sb = QStatusBar(); sb.addWidget(self.status, 1); sb.setSizeGripEnabled(False); self.setStatusBar(sb)
         body.addWidget(nav)
@@ -1205,6 +1297,7 @@ class MainWindow(QMainWindow):
             self.mode_box.setCurrentIndex(m.MODES.index(case.get("mode", "analyse")))
             self.dim_box.setCurrentIndex(list(bc.DIM_LABELS).index(case.get("dim", "1D")))
             self.model_box.setCurrentIndex(m.MODELS.index(case["inputs"].get("model", "1967")))
+            self.kin_box.setCurrentIndex(list(bc.KINETICS.values()).index(case["inputs"].get("kinetics", "paper")))
         finally:
             self.loading = False
         self.inputs_changed()
@@ -1239,6 +1332,32 @@ class MainWindow(QMainWindow):
             self.loading = False
         self.inputs_changed()
         self.status.setText(f"Model {bc.MODEL_LABELS[model]}: physics switches set on the Model & Solver tab; all other inputs kept.")
+
+    def calibrate_hearth(self):
+        if self.worker is not None:
+            QMessageBox.information(self, APP_NAME, "Wait until the run has finished."); return
+        if QMessageBox.question(self, APP_NAME, "Calibrate the hearth constants on this case (1-D, Analyse)?\n"
+                                "Targets: hot metal temperature, Si and Mn of the pig iron inputs. This takes a few minutes.") != QMessageBox.Yes:
+            return
+        P = bc.params_from_case(self.case); P["heat_method"] = "coupled"
+        self.progress.title.setText("Calibrating the hearth …"); self.progress.write("hearth calibration started"); self.go(1)
+        self.thread = QThread(self); self.worker = CalibrationWorker(P, self.case["solver"]); self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run); self.worker.progress.connect(self.progress.write)
+        self.worker.finished.connect(self.calibration_done); self.worker.failed.connect(self.run_failed)
+        self.worker.finished.connect(self.thread.quit); self.worker.failed.connect(self.thread.quit)
+        self.thread.finished.connect(self.cleanup_thread); self.set_running(True); self.thread.start()
+
+    def calibration_done(self, out):
+        consts, res = out
+        self.case["inputs"].update(consts); self.case["inputs"]["heat_method"] = "coupled"
+        self.progress.write("hearth constants set: " + ", ".join(f"{k} = {v:.4g}" for k, v in consts.items()))
+        self.progress.title.setText("Hearth calibrated"); self.setup.model.refresh()
+        self.run_case = copy.deepcopy(self.case); self.run_finished(res)
+
+    def kinetics_changed(self, i):
+        if self.loading: return
+        self.case["inputs"]["kinetics"] = list(bc.KINETICS.values())[i]; self.inputs_changed()
+        self.status.setText("Solution loss: " + list(bc.KINETICS)[i])
 
     def mode_changed(self, i):
         if self.loading: return
@@ -1391,7 +1510,17 @@ def selftest():
         w.case["inputs"]["heat_method"] = "rist"
         rr = bh.solve_1d_with_hearth(bc.params_from_case(w.case), max_iter=40, max_outer=2, verbose=False)
         w.run_case = copy.deepcopy(w.case); w.run_finished(rr); app.processEvents()
-        out.append(f"Rist method: hot metal {rr['hearth']['T_hm']:.0f} K"); w.case["inputs"]["heat_method"] = "paper"
+        out.append(f"Rist method: hot metal {rr['hearth']['T_hm']:.0f} K"); w.case["inputs"]["heat_method"] = "coupled"
+        # v5: kinetics option and the coupled Estimate path, short runs
+        w.kin_box.setCurrentIndex(1); app.processEvents()
+        rk = bh.solve_1d_with_hearth(bc.params_from_case(w.case), "estimate", max_iter=40, max_outer=2, verbose=False)
+        w.run_case = copy.deepcopy(w.case); w.run_finished(rk); app.processEvents()
+        for i in range(w.result.tabs.count()):
+            w.result.tabs.setCurrentIndex(i); app.processEvents()
+        for i in range(w.result.inside.box.count()):
+            w.result.tabs.setCurrentIndex(1); w.result.inside.box.setCurrentIndex(i); app.processEvents()
+        out.append(f"coupled estimate, later-onset kinetics: hot metal {rk['hearth']['T_hm']:.0f} K")
+        w.kin_box.setCurrentIndex(0); app.processEvents()
         # hearth (1-D) and the 2-D ring model, short runs
         w.model_box.setCurrentIndex(m.MODELS.index("1970b")); w.mode_box.setCurrentIndex(0); app.processEvents()
         Ph = bc.params_from_case(w.case)

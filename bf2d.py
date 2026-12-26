@@ -74,6 +74,7 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     # blast and oil
     Q["Fb"] = P["Fb"] * gas_share[k]; Q["W_oil"] = P["W_oil"] * gas_share[k]
     Q["hearth_CO"] = P.get("hearth_CO", 0.0) * gas_share[k]         # hearth gas rises with the blast of each ring
+    Q["hearth_Qrw"] = P.get("hearth_Qrw", 0.0) * gas_share[k]       # coupled: heat taken from the raceway gas, by gas share
     # geometry: same shape, area x a
     geo = dict(P["geo"])
     for kk in ("D_throat", "D_belly", "D_hearth"):
@@ -208,13 +209,9 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
             prev = rings
             # hearth: hot metal from all rings -> pig composition for the overall balance of every ring
             if P.get("hearth", True):
-                if P.get("heat_method", "paper") == "rist":
-                    tmp = composite(P, rings, a); tmp.update(dim="2D", rings=rings)
-                    h = bh.solve_hearth_rist(tmp)
-                else:
-                    h = bh.solve_hearth(bh.combine([bh.inflow(r) for r in rings]), Q_hearth=P.get("Q_hearth"))
-                P["pig"] = dict(P["pig"], **bh.pig_from_hearth(h)); P["t_pig"], P["t_slag"] = h["T_hm"], h["T_slag"]
-                P["hearth_CO"] = h["CO_kmol"]
+                tmp = composite(P, rings, a); tmp.update(dim="2D", rings=rings)
+                h = bh.hearth_for(P, tmp, "analyse")
+                bh.couple(P, h, relax=0.7 if P.get("heat_method") == "coupled" else 1.0)
             if final:
                 break
             if err < tol_dp or step >= max_split - 2:
@@ -283,11 +280,12 @@ def kpis(res):
     x0 = sum(f * r["x"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     y0 = sum(f * r["y"][0] for f, r in zip(F0, res["rings"])) / sum(F0)
     mode = "estimate (charge from 1-D)" if res.get("mode") == "estimate" else "analyse"
-    hm = "Rist" if res["P_used"].get("heat_method") == "rist" else "paper"
+    import bfcase
+    hm = bfcase.HEAT_METHOD_SHORT.get(res["P_used"].get("heat_method", "paper"), "?")
     rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · {mode} · heat balance: {hm}"),
             ("Pig iron rate (all rings)", f"{Wp / 1e3:.1f} t/hr"),
             ("Ore / coke charge", f"{res['P_used']['W_ore'] / 1e3:.1f} / {res['P_used']['W_coke'] / 1e3:.1f} t/hr"),
-            ("Top gas T (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),
+            ("Top gas temperature T₀ (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),
             ("CO utilisation (mixed)", f"{100 * y0 / (x0 + y0):.1f} %"),
             ("Top gas T centre → wall", " / ".join(f"{r['top gas T (K)']:.0f}" for r in rt) + " K"),
             ("Cohesive zone top (softening) centre → wall", " / ".join(f"{v:.1f}" for v in [list(r.values())[6] for r in rt]) + " m"),

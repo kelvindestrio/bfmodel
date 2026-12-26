@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "4.7"
+APP_VERSION = "5.0"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -53,15 +53,22 @@ HEARTH_FIELDS = {
     ],
 }
 
-HEAT_METHODS = {"Paper (Muchi / Yagi): hearth pool heat balance": "paper",
-                "Rist: heat balance of the lower zone (Rist diagram)": "rist"}
+HEAT_METHODS = {"Coupled (v5, recommended): hearth pool coupled to the bosh gas": "coupled",
+                "Paper (v4): hearth pool heat balance": "paper",
+                "Rist (v4): heat balance of the lower zone (Rist diagram)": "rist"}
+HEAT_METHOD_SHORT = {"coupled": "coupled (v5)", "paper": "paper (v4)", "rist": "Rist (v4)"}
+KINETICS = {"Paper (as the chemistry chosen)": "paper",
+            "Later onset (v5 option, E = 90 kcal/mol)": "high_E"}
+KINETICS_HELP = ("Solution loss C + CO₂ → 2CO. 'Paper' uses k₂ of the chosen chemistry. 'Later onset' keeps the same rate at "
+                 "1500 K but with a higher activation energy (90 kcal/mol), so the reaction starts only near 1150–1200 K, "
+                 "as in later coke-reactivity studies. It is an assumption for comparison, not from the papers.")
 RIST_FIELDS = [
     ("T_R", "Rist: reserve zone temperature T_R", "K", 1, 0, 1000, 1400, 10,
      "Top of the lower (elaboration) zone; Rist uses about 1000 °C (1273 K). The wustite point W is taken at this temperature."),
     ("rist_wall_share", "Rist: share of wall loss below T_R", "%", 100, 0, 0, 100, 5,
      "Part of the shaft wall heat loss that belongs to the lower zone."),
-    ("T_hm_target", "Rist + Estimate: hot metal temperature target", "K", 1, 0, 1600, 1900, 5,
-     "In Estimate mode with the Rist method the ore rate is found so that the Rist heat balance closes at this temperature."),
+    ("T_hm_target", "Estimate: hot metal temperature target", "K", 1, 0, 1600, 1900, 5,
+     "Estimate mode (coupled or Rist method): the ore rate is found so that the hot metal leaves at this temperature."),
 ]
 
 DUST_FIELD = ("dust_ratio", "Top dust (calculated from)", "kg per t charge", 1e3, 2, 0.0, 60.0, 0.1,
@@ -226,7 +233,7 @@ def oxide_summary(key, a):
 
 
 # ----------------------------------------------------------------------------- presets and library
-def preset_case(furnace="A", model="1967", mode="analyse"):
+def preset_case(furnace="A", model="1970b", mode="analyse"):
     P = m.make_parameters(furnace, model)
     inputs = {k: copy.deepcopy(v) for k, v in P.items() if k not in DERIVED}
     inputs["bed_volumes"] = {k: inputs["bed_volumes"].get(k, 0.0) for k in ["sinter", "ore", "metal", "lime", "Mn_ore", "silica", "coke"]}
@@ -380,17 +387,21 @@ def boundary_check(case):
 # ----------------------------------------------------------------------------- results
 def kpis(res):
     s = m.summary(res); P = res["P_used"]; model = P.get("model", "1967"); mode = res.get("mode", "analyse")
-    rows = [("Model / mode", f"{model} · {mode} · heat balance: {'Rist' if P.get('heat_method') == 'rist' else 'paper'}")]
+    rows = [("Model / mode", f"{model} · {mode} · heat balance: {HEAT_METHOD_SHORT.get(P.get('heat_method', 'paper'), '?')}"
+                            + (" · kinetics: later onset" if P.get("kinetics") == "high_E" else ""))]
     if mode == "estimate":
         o = res.get("outer")
         rows += [("Pig iron rate W_p (result)", f"{s['pig iron rate W_p (t/hr)']:.1f} t/hr"),
                  ("Carbon ratio C_r (result)", f"{s['carbon ratio C_r (kg C/t pig)']:.0f} kg C/t pig"),
                  ("Ore / coke rate found", f"{P['W_ore'] / 1e3:.1f} / {P['W_coke'] / 1e3:.2f} t/hr"),
-                 ("f_s at the tuyere (target)", f"{s['f_s at the tuyere']:.4f} ({res.get('fs_target', P.get('fs_target', 0.995)):.4f})"),
+                 (("f_s at the tuyere (target)", f"{s['f_s at the tuyere']:.4f} ({res.get('fs_target', P.get('fs_target', 0.995)):.4f})")
+                  if P.get("heat_method", "paper") == "paper" or not P.get("hearth", True) else
+                  ("Charge condition", f"hot metal at {P.get('T_hm_target', 1723.0):.0f} K, f_s at the tuyere {s['f_s at the tuyere']:.3f}")),
                  ("Charge search", ("found" if res.get("outer_converged") else "NOT converged")
                   + (f", {len(o)} steps, {res.get('seconds_total', 0):.0f} s" if o is not None else ""))]
     else:
         rows += [("Pig iron rate W_p (overall balance)", f"{s['pig iron rate W_p (t/hr)']:.1f} t/hr"),
+                 ("Carbon ratio C_r (charge)", f"{s['carbon ratio C_r (kg C/t pig)']:.0f} kg C/t pig"),
                  ("f_s at the tuyere", f"{s['f_s at the tuyere']:.3f}")]
     if P.get("wgs_rate") or P.get("silica"):
         rows += [("H₂ utilisation at the top", f"{100 * s['H2 utilisation at the top v0/(w0+v0)']:.1f} %")]
@@ -411,16 +422,38 @@ def kpis(res):
              + f", {len(res['history'])} sweeps, {res['seconds']:.0f} s")]
 
 
+# plant data and the paper's own calculation for the Compare table (Muchi 1967 Tables 3-5, Table 4; Fig. 6)
+PLANT = {"A": {"Pig iron (t/hr)": "145.6", "Carbon ratio (kg C/t)": "463", "T₀ (K)": "572 (paper calc.)",
+               "CO / CO₂ at top": "0.239 / 0.184 (paper calc.)", "CO utilisation": "43.5 % (paper calc.)",
+               "Hot metal T (K)": "1723", "Hot metal C / Si / Mn (%)": "4.59 / 0.58 / 0.76", "Slag (t/hr)": "41.7",
+               "Melting at (m)": "≈ 24 (Fig. 6)"},
+         "D": {"Pig iron (t/hr)": "124.3 (paper calc.)", "T₀ (K)": "575 (paper calc.)",
+               "CO / CO₂ at top": "0.224 / 0.198 (paper calc.)", "CO utilisation": "46.9 % (paper calc.)",
+               "Hot metal T (K)": "1750", "Hot metal C / Si / Mn (%)": "4.78 / 0.76 / 1.00", "Melting at (m)": "≈ 22 (Fig. 7)"}}
+
+
+def plant_kpis(P):
+    """Rows (same names as compare_kpis) with the plant / paper values of the furnace of P."""
+    d = PLANT.get(P.get("name", "A")[:1], {})
+    return [("Model", "plant / paper"), ("Mode", "–")] + list(d.items())
+
+
 def compare_kpis(res):
     """Fixed list of numbers for the Compare table (the same rows for every model and mode)."""
-    s = m.summary(res)
-    return [("Model", res["P_used"].get("model", "1967")), ("Mode", res.get("mode", "analyse")),
+    s = m.summary(res); h = res.get("hearth") or {}
+    extra = [("Hot metal T (K)", f"{h['T_hm']:.0f}" if h else "–"),
+             ("Hot metal C / Si / Mn (%)", f"{h['C']:.2f} / {h['Si']:.2f} / {h['Mn']:.2f}" if h else "–"),
+             ("Slag (t/hr)", f"{res['Ws'] / 1e3:.1f}"),
+             ("Heat balance", HEAT_METHOD_SHORT.get(res["P_used"].get("heat_method", "paper"), "?")),
+             ("Kinetics", "later onset" if res["P_used"].get("kinetics") == "high_E" else "paper"),
+             ("Dimension", "2-D" if res.get("dim") == "2D" else "1-D")]
+    return extra[3:] + [("Model", res["P_used"].get("model", "1967")), ("Mode", res.get("mode", "analyse")),
             ("T₀ (K)", f"{s['top gas temperature T0 (K)']:.1f}"),
             ("CO / CO₂ at top", f"{s['top CO x0']:.3f} / {s['top CO2 y0']:.3f}"),
             ("CO utilisation", f"{100 * s['CO utilisation y0/(x0+y0)']:.1f} %"),
             ("Melting at (m)", f"{s['melting starts at z (m)']:.2f}"), ("f_s at tuyere", f"{s['f_s at the tuyere']:.3f}"),
             ("Pig iron (t/hr)", f"{s['pig iron rate W_p (t/hr)']:.1f}"), ("Carbon ratio (kg C/t)", f"{s['carbon ratio C_r (kg C/t pig)']:.0f}"),
-            ("Δp (kgf/m²)", f"{s['pressure drop top->tuyere (kgf/m2)']:.0f}")]
+            ("Δp (kgf/m²)", f"{s['pressure drop top->tuyere (kgf/m2)']:.0f}")] + extra[:3]
 
 
 PROFILE_COLUMNS = [("Z", "z (m)"), ("T", "T gas (K)"), ("t", "t solid (K)"), ("fs", "f_s"), ("fl", "f_l"), ("x", "x CO"),

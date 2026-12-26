@@ -1,4 +1,4 @@
-# Blast Furnace Model 4.7 (desktop program)
+# Blast Furnace Model 5.0 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -48,34 +48,31 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
 
 ## 2. Using the program
 
-**Top bar**
+**Left panel**: Setup · Progress · Result, then the four main choices and the **Run** button.
 
 | Choice | Options |
 |---|---|
-| **Model** | **1-D** (one column, values change with height) or **2-D** (rings from centre to wall) |
-| **Mode** | **Analyse** (charge given → what happens inside) or **Estimate** (charge found; in 2-D the charge comes from the 1-D search) |
-| **Chemistry** | **1967**, **1970a** (+ water gas shift rate, silica reduction), **1970b** (+ gas pressure in the rates) |
+| **Model** | **1-D** (one column) or **2-D** (rings from centre to wall) |
+| **Mode** | **Analyse** (charge given → what happens inside) or **Estimate** (ore and coke found) |
+| **Chemistry** | **1967**, **1970a** (+ water gas shift rate, silica reduction), **1970b** (+ gas pressure in the rates; default) |
+| **Solution loss** | **Paper** or **Later onset** (v5 option, starts near 1150–1200 K) |
 
-**Setup tabs** (in this order)
+**Setup tabs**: **Overview** (furnace and streams drawn to scale), **Furnace** (dimensions + hearth), **Burden**
+(materials, analyses, dust ratio, burden distribution for 2-D), **Tuyeres** (blast, oil, top pressure), **Advanced**
+(bed and particle data, model switches, heat balance method, hearth calibration, solver). You normally only need the
+first four.
 
-* **Furnace & Streams**: the furnace drawn to scale with all streams. Inputs S1–S7 on the left, outputs S8–S11 on the
-  right (filled in after a run).
-* **1 · Furnace**: heights and diameters + **hearth** (depth, liquid level, hearth heat loss; on/off).
-* **2 · Burden**: charge materials and their analysis, **top dust ratio** (kg dust per t charge; the dust rate is
-  calculated from it) and the **burden distribution along the radius** for 2-D (number of rings, ore/coke profile:
-  uniform, more coke in the centre, more coke at the wall, and its strength).
-* **3 · Tuyeres & Raceway**: blast rate, temperature, humidity, O₂ enrichment, oil temperature, top pressure.
-* **4 · Parameter** and **5 · Model & Solver**: bed and particle data, physics switches, solver settings, and the
-  **heat balance method**: Paper (hearth pool) or Rist (lower-zone heat balance of the Rist diagram).
+**Result tabs**: **Overview** (key numbers as cards, main profiles, all numbers), **Inside the furnace** (choose a plot:
+temperatures, furnace and streams, flow and pressure, reactions, burden, maps), **2-D** (only for 2-D runs),
+**Balances** (C, Fe, O, energy Sankey diagrams, table and model checks), **Hearth & Rist**, **Compare** (runs side by
+side with the plant / paper values). **Export ▾** saves a plot or everything to Excel.
 
-**Run** → **Progress** (live temperature profile, convergence, log) → **Result**.
+**Heat balance methods** (Advanced): **Coupled (v5, default)**, Paper (v4), Rist (v4). Coupled = hearth pool energy
+balance, with the heat the liquid takes near the raceway removed from the bosh gas and the hearth CO entering at the
+hot metal temperature, so nothing is counted twice.
 
-**Result tabs**: Summary, Temperatures & Gas, Flow & Pressure, Reactions, Burden, All-in-One, Furnace Maps,
-**2-D Rings** (r–z maps, cohesive zone shape, top gas along the radius, gas share per ring), **Furnace & Streams**,
-Balance Check, **Hearth & Rings** (tables), **Mass & Energy Balance** (C, Fe, O and energy diagrams + table), Compare. **Export to Excel** also writes the hearth and the rings.
-
-Run time (B.F. A): 1-D with hearth about 1–2 minutes; 2-D with 4 rings about 8–10 minutes (each ring is a full column
-and the blast split is repeated until all rings have the same pressure drop, usually 3 times).
+Run time (B.F. A, 1970b): 1-D Analyse with hearth about 1.5 minutes; Estimate about 2–3 minutes; 2-D with 4 rings about
+8–10 minutes.
 
 ---
 
@@ -84,9 +81,9 @@ and the blast split is repeated until all rings have the same pressure drop, usu
 **Hearth** (`bfhearth.py`). One well-mixed pool of iron and slag below the tuyeres. It reduces the last FeO, moves Si
 and Mn from slag to metal, dissolves carbon up to saturation, and closes the heat balance → hot metal and slag
 temperature and composition. These go back into the overall balance (outer loop until they stop changing).
-Two constants (how far Si and Mn get towards equilibrium, how much raceway heat the liquid picks up) were set once on
-B.F. (A) with chemistry 1970b, so that case gives 1723 K, 0.58 % Si, 0.76 % Mn. They are fixed; other inputs are
-predicted. Example: hearth heat loss 2 → 4 × 10⁶ kcal/hr gives 1723 → 1707 K and Si 0.58 → 0.41 %.
+Three constants (how far Si and Mn get towards equilibrium, how much raceway heat the liquid picks up) are set on
+B.F. (A) with chemistry 1970b by the calibration button, so that case gives about 1723 K, 0.58 % Si, 0.76 % Mn. They
+are then fixed; other inputs are predicted. In v5 the raceway heat the liquid takes is removed from the bosh gas.
 Carbon is taken at saturation (4.87 % for B.F. A; measured 4.59 %).
 
 **2-D ring model** (`bf2d.py`). The furnace is cut into equal-area rings. Each ring is solved with the full 1-D model.

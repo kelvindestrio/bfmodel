@@ -3,6 +3,34 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 5.0 (2026-12-27)
+Same furnace dimensions and inputs as the papers (B.F. A and D), so all results can be compared with the paper and
+with version 4.x.
+
+- **One consistent heat balance ("coupled", new default).** The hearth pool still sets the hot metal temperature,
+  but what it takes or gives now changes the bosh gas: the heat the dripping liquid picks up near the raceway is taken
+  from the raceway gas, and the hearth CO enters at the hot metal temperature. In 4.6–4.7 both came for free, so heat
+  was counted twice (with chemistry 1970b the plant charge gave a 1807 K hearth with 2.6 % Si). Estimate mode with
+  the coupled method finds the ore rate so that the hot metal leaves at the target temperature (default 1723 K) and
+  the coke from the carbon balance. The v4 methods (paper, Rist) stay selectable under Advanced.
+- **Hearth calibration.** Button "Calibrate the hearth to the plant data" (Advanced → Model & solver): runs the case
+  and sets the three hearth constants so that the hot metal temperature, Si and Mn match the case's pig iron data.
+  Done for B.F. (A), 1970b: η_Si 1.3938×10¹⁶, η_Mn 4.3659×10⁷, φ 1.783. The pool is now heated like a well-mixed
+  exchanger, Q = φ·cp·(T_raceway − T_hot metal), so a hotter liquid or less FeO always gives a hotter hearth.
+- **Balances.** New "Model checks" table next to the whole-furnace balance: the shaft's own energy and carbon check,
+  coke used vs coke charged (surplus or shortage), heat taken from the raceway gas, hearth CO, Rist diagnostic.
+  (Fixed: in 4.x the balance table on that tab was overwritten by the old check table.)
+- **Solution-loss kinetics option** (left panel): "Paper" or "Later onset" (same rate at 1500 K, activation energy
+  90 kcal/mol, so the reaction starts near 1150–1200 K). An assumption for comparison, not from the papers.
+- **Compare tab** shows the plant / paper values next to the runs, plus hot metal, slag, heat method and kinetics.
+- **Faster solver** (same results): the pressure sweep no longer evaluates the reaction rates, the gas sweep skips the
+  solid specific heat, faster interpolation and a table for the 1970a specific heats. B.F. (A), 1970b, Analyse:
+  68 s → 46 s (−32 %). 1-D Analyse with the coupled hearth about 1.5 min, Estimate about 2–3 min.
+- **Simpler window.** Model, mode, chemistry and kinetics moved to the left panel; Setup has 5 tabs (Overview,
+  Furnace, Burden, Tuyeres, Advanced); Result has 6 tabs (Overview with the key numbers as cards, Inside the furnace
+  with one plot and a drop-down, 2-D, Balances, Hearth & Rist, Compare). Default chemistry of the presets: 1970b.
+- GitHub build: the optional PyQt5 check now stops after 15 minutes instead of using up the job time.
+
 ## 4.7 (2026-12-23)
 - Choice of heat balance method (Model & Solver tab):
   * Paper (Muchi / Yagi): hot metal temperature from the hearth pool energy balance (as before);

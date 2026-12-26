@@ -106,3 +106,33 @@ def balance_rows(res):
         rows.append((key, "total out", "", b["total_out"] * scale, unit, 100 * b["total_out"] / b["total_in"]))
         rows.append((key, "closure", "(in − out) / in", b["closure"], "%", float("nan")))
     return rows
+
+
+def model_checks(res):
+    """Checks of the model's own equations (not the standard-data balance above). Rows (name, value)."""
+    import bfrist
+    P = res["P_used"]; parts = res["rings"] if res.get("dim") == "2D" else [res]
+    rows = []
+    cc = [m.conservation_checks(r) for r in parts]
+    worst = lambda key: max((c[key] for c in cc), key=abs)
+    rows.append(("Shaft energy, model equations (gas vs solids)", f"{worst('energy error (% of gas heat at tuyere)'):+.2f} %"))
+    rows.append(("Shaft carbon, model equations (zone)", f"{worst('carbon error, zone (%)'):+.2f} %"))
+    need = sum(m.carbon_needed(r) for r in parts); have = sum(r["P_used"]["W_coke"] for r in parts)
+    rows.append(("Coke the model uses / coke charged", f"{need / 1e3:.2f} / {have / 1e3:.2f} t/hr"))
+    rows.append(("Coke surplus (+) or shortage (−)", f"{(have - need) / 1e3:+.2f} t/hr ({100 * (have - need) / have:+.1f} %)"))
+    h = res.get("hearth")
+    if h:
+        method = P.get("heat_method", "paper")
+        rows.append(("Hearth energy balance", "closed by construction" if method != "rist" else "Rist lower zone"))
+        rw = res.get("rw", parts[0].get("rw", {}))
+        if method == "coupled":
+            rows.append(("Heat the liquid takes near the raceway", f"{h.get('heat_gained', 0) / 1e6:.2f} × 10⁶ kcal/hr"))
+            rows.append(("Raceway gas / bosh gas after the hearth", f"{rw.get('Tm_raceway', rw.get('Tm', 0)):.0f} / {rw.get('Tm', 0):.0f} K"))
+        rows.append(("Hearth CO into the bosh gas", f"{h.get('CO_kmol', 0):.0f} kmol/hr"))
+        try:
+            R = bfrist.rist(res, T_R=P.get("T_R", 1273.0), wall_share_lower=P.get("rist_wall_share", 0.5))
+            rows.append(("Rist lower-zone heat balance (diagnostic)", f"{R['heat_closure']:+.1f} %"))
+            rows.append(("Carbon C/Fe: model / Rist minimum", f"{R['mu']:.2f} / {R['mu_min']:.2f}"))
+        except Exception:
+            pass
+    return rows

@@ -31,6 +31,9 @@ warnings.filterwarnings("ignore")
 pd.set_option("display.precision", 4)
 
 R_CAL = 1.987
+HEARTH_V5 = dict(eta_Si=1.3938e16, eta_Mn=4.3659e7, phi_rw=1.7827)   # set by bfhearth.calibrate_hearth on B.F. (A), 1970b, analyse (v5.0)
+K2_E_HIGH = 90000.0   # cal/mol, v5 kinetics option "high_E": solution loss starts later (~1150-1200 K) [ASSUMED]
+T_MATCH = 1500.0      # K, the "high_E" k2 equals the paper k2 at this temperature
 
 R_ATM = 0.08205
 
@@ -169,7 +172,10 @@ def _base_parameters(furnace="A"):
              liquid_level=1.5,        # m average liquid level above the bottom (drawing only)       [ASSUMED]
              n_rings=8,               # 2-D: number of equal-area rings from the axis to the wall
              oc_profile="uniform",    # 2-D: ore/coke along the radius: uniform, centre coke, wall coke
-             heat_method="paper",     # hot metal heat balance: "paper" (hearth pool, Muchi/Yagi) or "rist" (Rist lower zone)
+             heat_method="coupled",   # hot metal heat balance: "coupled" (v5: hearth pool coupled to the bosh gas, default),
+                                      # "paper" (v4 hearth pool) or "rist" (v4 Rist lower zone)
+             kinetics="paper",        # solution loss k2: "paper" (as the model chosen) or "high_E" (v5 option, starts later)
+             eta_Si=HEARTH_V5["eta_Si"], eta_Mn=HEARTH_V5["eta_Mn"], phi_rw=HEARTH_V5["phi_rw"],   # hearth constants (coupled)
              T_R=1273.0,              # K Rist: temperature of the thermal reserve zone (top of the lower zone)
              rist_wall_share=0.5,     # -  Rist: share of the shaft wall loss that is below the reserve zone
              T_hm_target=1723.0,      # K Rist + Estimate: hot metal temperature that the charge must give
@@ -354,7 +360,27 @@ def raceway_conditions(P, t_c=1800.0):
     C_ = (c_ + d_) * (2.93 * t_c + 1.0e-3 * t_c ** 2)
     Tt = (np.sqrt(B ** 2 + A * (C_ - D_)) - B) / A
     Tm = (1 - P["eta_tuyere"]) * Tt + P["eta_tuyere"] * t_c                                  # Eq. 92
-    return dict(F1=NM3 * n, x1=CO / n, w1=H2 / n, z1=N2 / n, Tt=Tt, Tm=Tm)
+    Tm_raceway = Tm
+    if P.get("heat_method", "paper") == "coupled":
+        # v5: the bosh gas is the raceway gas MIXED with the hearth CO (made at the hot metal temperature) and minus the
+        # heat the dripping liquid takes near the raceway. In v4 both were free: the hearth CO entered at T_m and the
+        # heat gained by the liquid was not taken from the gas.
+        nh, Th, Qrw = P.get("hearth_CO", 0.0), P.get("hearth_T", Tm), P.get("hearth_Qrw", 0.0)
+        n0 = n - nh
+        H = n0 * gas_enthalpy_mean(Tm) + nh * gas_enthalpy_mean(Th) - Qrw
+        Tm = gas_temperature_mean(H / max(n, 1e-9))
+    return dict(F1=NM3 * n, x1=CO / n, w1=H2 / n, z1=N2 / n, Tt=Tt, Tm=Tm, Tm_raceway=Tm_raceway)
+
+
+def gas_enthalpy_mean(T):
+    """kcal/kmol from 298 K for the bosh gas (CO, N2, H2: cp = 6.5 + 1.0e-3 T kcal/kmol K)."""
+    return 6.5 * (T - 298.0) + 0.5e-3 * (T ** 2 - 298.0 ** 2)
+
+
+def gas_temperature_mean(h):
+    """Inverse of gas_enthalpy_mean."""
+    c = -(h + 6.5 * 298.0 + 0.5e-3 * 298.0 ** 2)
+    return (-6.5 + np.sqrt(6.5 ** 2 - 4 * 0.5e-3 * c)) / (2 * 0.5e-3)
 
 def top_solid_temperature(P, T0):
     """Mean temperature t0 (K) of solids at the top of the bed.   [PAPER Eq. 89, Table 6]"""
@@ -417,8 +443,15 @@ def solid_specific_heat(t, P, comp=None):
     components: mass-weighted C_s of the components               [1970a Eqs. 18-38]; comp = (fs, fl, fc, melted)"""
     if P.get("cs_model", "linear") != "components" or comp is None:
         return P["Cs_a"] + P["Cs_b"] * t, P["Cs_b"]
-    c0 = mixture_cp(t, P, *comp)
-    return c0, (mixture_cp(t + 1.0, P, *comp) - c0) / 1.0
+    fs, fl, fc, melted = comp
+    m_ = solid_masses(P, fs, fl, fc); tC = t - 273.15
+    if melted:
+        pig = m_.pop("Fe", 0.0); coke = m_.pop("C", 0.0); slag = sum(m_.values())
+        m_ = dict(pig=pig, slag=slag, C=coke)
+    tot = sum(m_.values())
+    c0 = sum(v * _cpt(k, tC) for k, v in m_.items()) / tot
+    c1 = sum(v * _cpt(k, tC + 1.0) for k, v in m_.items()) / tot
+    return c0, c1 - c0                                    # same as before: C_s(t) and (C_s(t + 1) - C_s(t)) / 1 K
 
 def _cp(name, tC):
     """Specific heat of one component, kcal/(kg C); tC in C.   [1970a Eqs. 18-38; outside the given range the nearest formula]"""
@@ -437,6 +470,20 @@ def _cp(name, tC):
     if name == "pig":   return 0.203                                                                               # 37
     if name == "slag":  return 0.4083 - 0.08600e-3 * min(max(t, 1400.0), 1700.0)                                   # 38
     raise KeyError(name)
+
+_CP_TABLE = {}
+
+
+def _cpt(name, tC):
+    """_cp from a 1 C table with linear interpolation (v5: faster; equal to _cp except within 1 C of a jump between two of the paper's formulas)."""
+    tab = _CP_TABLE.get(name)
+    if tab is None:
+        tab = _CP_TABLE[name] = [_cp(name, float(k)) for k in range(0, 3602)]
+    if tC <= 0.0: return tab[0]
+    if tC >= 3600.0: return tab[3600]
+    i = int(tC); w = tC - i
+    return tab[i] + w * (tab[i + 1] - tab[i])
+
 
 def solid_masses(P, fs, fl, fc):
     """kg/hr of each solid component at reduction degree fs, limestone decomposition fl and coke conversion fc."""
@@ -519,6 +566,8 @@ def rate_R1(t, fs, x, y, P_r, kf, P, N=None, d=None, eps_p=None):
 def rate_R2(t, y, P_r, kf, P):
     """Solution-loss C + CO2 = 2CO, kmol CO2/(m3 bed hr).   [PAPER Eqs. 19-28]"""
     k2 = P["k2_A"] * np.exp(-P["k2_E"] / (R_CAL * t))      # Eq. 25 (default)
+    if P.get("kinetics", "paper") == "high_E":            # v5 option: steeper coke reactivity, same rate at T_MATCH
+        k2 = P["k2_A"] * np.exp(-P["k2_E"] / (R_CAL * T_MATCH)) * np.exp(-K2_E_HIGH / R_CAL * (1.0 / t - 1.0 / T_MATCH))
     Ds = D_CO2(t, P_r) * P["eps_c"] * (0.04 + 0.238 * P["eps_c"])   # Eq. 28
     return P["N_coke"] / P["phi_c"] * coke_particle_rate(P["dc"], k2, Ds, max(y, 0.0) * concentration(t, P_r), kf, P["rho_c"])
 
@@ -615,8 +664,20 @@ def compute_rates(z, s, melted, ctx, P):
     r["R8"] = rate_R8(t, fsi, ctx["Ws"], P) if (P.get("silica") and melted) else 0.0
     return r, dict(F=F, w=w, v=v, A=A, rho_N=rho_N, G=G, mu=mu, rho=rho)
 
-def balance_equations(z, s, melted, ctx, P, extra=False):
-    """Step 3 of a slice: the eleven slopes d(state)/dz.   [1967 Eqs. 66-74; 1970b Eqs. 17-26 add R7, R8, f_c, w]"""
+def pressure_slope(z, s, ctx, P):
+    """dp/dz only (Ergun, Eq. 74): what the pressure sweep needs, without the rates (v5, faster)."""
+    T, t, fs, fl, x, y, rhob, Pk, ws, fc, fsi = s
+    F, w, v = gas_algebraic(T, x, y, ctx, P, ws)
+    rho_N = gas_density_normal(x, y, w, v); G = rho_N * F / area(z, P["geo"])
+    mu, rho = gas_viscosity(T), gas_density_actual(rho_N, T, Pk / P_ATM)
+    Re = P["dp"] * G / mu
+    Jk = 1.75 + 150.0 * (1 - P["eps"]) / Re
+    return Jk * (1 - P["eps"]) * G ** 2 / (GC * P["eps"] ** 3 * P["dp"] * rho)
+
+
+def balance_equations(z, s, melted, ctx, P, extra=False, gas_only=False):
+    """Step 3 of a slice: the eleven slopes d(state)/dz.   [1967 Eqs. 66-74; 1970b Eqs. 17-26 add R7, R8, f_c, w]
+    gas_only: the gas sweep needs only dT, dx, dy, dw, so the solid specific heat is not evaluated (v5, faster)."""
     T, t, fs, fl, x, y, rhob, Pk, ws, fc, fsi = s
     r, a = compute_rates(z, s, melted, ctx, P)
     A, F, w = a["A"], a["F"], a["w"]
@@ -629,7 +690,7 @@ def balance_equations(z, s, melted, ctx, P, extra=False):
     q2 = (1.2507 * xi + 0.7261 * tau) * Ri + 0.5246 * R2 + 1.9768 * R4 + 0.7143 * R5 + 0.5364 * R6 + 2.5014 * R8
     q4 = -dHi * Ri - DH2 * R2 - DH4 * R4 - DH5[reduction_stage(fs)] * R5 - DH6 * R6 - DH7 * R7 - DH8 * R8
     q5 = (16 + 12 * xi) * Ri + 12 * R2 + 44 * R4 + 16 * R5 + 12 * R6 + 56 * R8
-    Cs, dCs = solid_specific_heat(t, P, (fs, fl, fc, melted))
+    Cs, dCs = (1.0, 0.0) if gas_only else solid_specific_heat(t, P, (fs, fl, fc, melted))
     dT = (A * (22.4 * C * q2 * T + q3) + np.pi * diameter(z, P["geo"]) * ctx["U"] * (T - P["Twe"])) \
          / (a["rho_N"] * F * (C + T * dCdT))                                                       # Eq. 66 (1970b 17)
     t_slope = t - 273.15 if P.get("cs_model") == "components" else t      # 1970a: C_s(t) is a mean value from 0 C, t in C
@@ -649,7 +710,15 @@ def balance_equations(z, s, melted, ctx, P, extra=False):
     return (out, dict(r, **a, hp=hp, q3=q3, q4=q4, Re=Re, Jk=Jk, Cs=Cs)) if extra else out
 
 def _f(Z, arr):
-    return lambda z: np.interp(z, Z, arr)
+    """Fast linear interpolation on the uniform grid Z (same result as np.interp, without the per-call overhead)."""
+    z0 = float(Z[0]); n = len(Z) - 1; dz = (float(Z[-1]) - z0) / n; a = [float(v) for v in arr]
+    def f(z):
+        u = (z - z0) / dz
+        if u <= 0.0: return a[0]
+        if u >= n: return a[n]
+        i = int(u); w = u - i
+        return a[i] + w * (a[i + 1] - a[i])
+    return f
 
 def solids_sweep(P, Z, prof, ctx, t0):
     """Solids from the top down with the gas fixed: solid ore -> melting -> molten zone.
@@ -696,7 +765,7 @@ def gas_sweep(P, Z, prof, ctx, z_melt, bottom):
     def f_gas(z, g):
         w = g[3] if rate else sw(z)
         s = [g[0], st(z), min(sfs(z), 1.0), min(sfl(z), 1.0), g[1], max(g[2], 0.0), srb(z), sP(z), w, sfc(z), sfsi(z)]
-        d = balance_equations(z, s, z >= z_melt, ctx, P)
+        d = balance_equations(z, s, z >= z_melt, ctx, P, gas_only=True)
         return [d[0], d[4], d[5], d[8]] if rate else [d[0], d[4], d[5]]
     return solve_ivp(f_gas, [P["geo"]["H"], 0.0], list(bottom), method="LSODA", max_step=0.25,
                      rtol=1e-4, atol=1e-7, dense_output=True).sol(Z)
@@ -707,7 +776,7 @@ def pressure_sweep(P, Z, prof, ctx, z_melt):
     def dP(z, p):
         s = [f["T"](z), f["t"](z), f["fs"](z), f["fl"](z), f["x"](z), max(f["y"](z), 0), f["rhob"](z), p[0], f["w"](z),
              f["fc"](z), f["fsi"](z)]
-        return [balance_equations(z, s, z >= z_melt, ctx, P)[7]]
+        return [pressure_slope(z, s, ctx, P)]
     return solve_ivp(dP, [0, P["geo"]["H"]], [P["P0"]], t_eval=Z, max_step=0.5).y[0]
 
 def update_w(P, Z, prof, ctx):
@@ -890,7 +959,7 @@ def reduction_residual(res, fs_target=0.995):
     return fs_target - res["fs"][-1]
 
 def solve_productivity(P, ore_scale=1.0, W_coke=None, fs_target=None, tol_fs=1e-3, tol_C=1e-2, max_outer=20, verbose=True,
-                       callback=None, init=None, residual=None, **solver):
+                       callback=None, init=None, residual=None, search="bracket", slope0=0.4, **solver):
     """Mode "estimate" (Yagi & Muchi 1970b, Section IV): find the ore and coke charge rates of a steady operation.
     Works with every model ("1967", "1970a", "1970b").
     Conditions at the tuyere:
@@ -917,12 +986,24 @@ def solve_productivity(P, ore_scale=1.0, W_coke=None, fs_target=None, tol_fs=1e-
                          fs_tuyere=res["fs"][-1], Wp=res["mb"]["Wp"], T0=res["T"][0], sweeps=len(res["history"])))
         if verbose:
             print(f"  step {k}: ore x{ore_scale:.4f} ({Q['W_ore']/1e3:.1f} t/hr), coke {W_coke/1e3:.2f} t/hr (needs "
-                  f"{Wc_new/1e3:.2f}) | f_s(tuyere) = {res['fs'][-1]:.4f} | W_p = {res['mb']['Wp']/1e3:.1f} t/hr, T0 = {res['T'][0]:.1f} K")
+                  f"{Wc_new/1e3:.2f}) | residual {g:+.4f} | f_s(tuyere) = {res['fs'][-1]:.4f} | W_p = {res['mb']['Wp']/1e3:.1f} t/hr, T0 = {res['T'][0]:.1f} K")
         if abs(g) < tol_fs and abs(Wc_new / W_coke - 1) < tol_C:
             break
         if res.get("stopped") or (callback is not None and callback(-1, res["Z"], res, rows[-1]) is False):
             res["stopped"] = True
             break
+        # ---- ore. search="secant": secant on the last two steps only (for a residual that drifts while the search runs,
+        # e.g. the coupled hearth, whose feedback is updated every step; old bracket ends would be out of date)
+        if search == "secant":
+            slope = slope0
+            if len(rows) >= 2 and abs(rows[-2]["ore_scale"] - ore_scale) > 1e-6:
+                slope = (g - rows[-2]["residual"]) / (ore_scale - rows[-2]["ore_scale"])
+                slope = min(max(slope, 0.2 * slope0), 10.0 * slope0)
+            new_scale = ore_scale - g / slope
+            new_scale = min(max(new_scale, 0.92 * ore_scale), 1.08 * ore_scale)
+            W_coke = (W_coke + 0.7 * (Wc_new - W_coke)) * (0.4 + 0.6 * new_scale / ore_scale)
+            ore_scale = new_scale
+            continue
         # ---- ore: bracket, then Illinois regula falsi; before bracketing, a step from the typical slope d(residual)/d(scale)
         if g > 0:
             hi = (ore_scale, g) if hi is None or ore_scale < hi[0] else hi
