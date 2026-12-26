@@ -29,7 +29,8 @@ def rist(res, T_R=1273.0, x_W=None, wall_share_lower=0.5):
     blast = 60 * P["Fb"]; O2b = (0.21 + P["O2_enrich"]) * blast / m.NM3; H2Ob = blast * P["Vb"] / 18000.0
     n_lime = P["W_lime"] / 100.09
     nSi = Wp * pig["Si"] / 28.09; nMn = Wp * pig["Mn"] / 54.94
-    y_b = (2 * O2b + H2Ob) / nFe
+    i_ = m.injectants(P)
+    y_b = (2 * O2b + H2Ob + 2 * i_["O2"] + i_["H2O"]) / nFe          # + coal O and moisture (v6)
     y_f = (2 * nSi + nMn) / nFe
     # carbon-only Rist: top gas without limestone CO2; oxygen removed by hydrogen (H2O at the top) taken off the burden
     CO2p = g["CO2"] - n_lime

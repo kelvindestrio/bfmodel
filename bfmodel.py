@@ -83,6 +83,21 @@ def area(z, geo):
     """Cross-sectional area A_z = pi D_z^2 / 4 (m2)."""
     return np.pi * diameter(z, geo) ** 2 / 4
 
+def injectants(P):
+    """What the tuyere injectants (oil, v6 also pulverised coal) bring, kmol/hr: C, H2, O2 (as O2), N2, H2O; ash kg/hr."""
+    c = P.get("pci", {}); W = P.get("W_pci", 0.0)
+    return dict(C=P["W_oil"] * P["beta_C_oil"] / M["C"] + W * c.get("C", 0.0) / M["C"],
+                H2=P["W_oil"] * P["beta_H_oil"] / M["H2"] + W * c.get("H", 0.0) / M["H2"],
+                O2=W * c.get("O", 0.0) / 32.0, N2=W * c.get("N", 0.0) / 28.0, H2O=W * c.get("H2O", 0.0) / 18.0,
+                ash=W * c.get("ash", 0.0))
+
+
+def pci_oxides(P):
+    """kg/hr of each oxide brought by the coal ash (PCI)."""
+    ash = P.get("W_pci", 0.0) * P.get("pci", {}).get("ash", 0.0)
+    return {k: ash * v for k, v in P.get("pci_ash", {}).items()}
+
+
 def wall_area(geo, n=2000):
     """Inner wall area A_w (m2) from S.L. to T.L. = sum of thin conical rings."""
     zz = np.linspace(0, geo["H"], n)
@@ -162,6 +177,14 @@ def _base_parameters(furnace="A"):
         note("[CHECK SCAN]", "B.F. (D) humidity", "35.5 g/Nm3 (Table 1)", "Table 3 shows 15.3; 35.5 reproduces Table 4")
         return add_derived(P)
     # ---- values common to both furnaces ----
+    # ---- v6: pulverised coal injection (PCI) and tuyeres (off / not given in the papers) ----
+    P.update(W_pci=0.0,               # kg/hr pulverised coal through the tuyeres (0 = no PCI, as in the papers)
+             pci=dict(C=0.78, H=0.045, O=0.06, N=0.015, S=0.005, ash=0.085, H2O=0.01),   # coal, mass fractions [ASSUMED typical]
+             pci_ash=dict(SiO2=0.50, Al2O3=0.32, CaO=0.06, MgO=0.02, Fe2O3=0.10),          # coal ash, mass fractions [ASSUMED]
+             t_pci=353.0,             # K coal temperature at injection                                   [ASSUMED]
+             dH_pci=1000.0,           # kJ/kg heat to decompose the coal into C, H2, O, N (endothermic)   [ASSUMED, typical]
+             n_tuyeres=24, d_tuyere=0.17,   # number and inner diameter (m) of the tuyeres (~230 m/s)    [ASSUMED, not in the papers]
+             stockline=1.5)           # m stock line below the top of the throat (charging model)         [ASSUMED]
     P.update(beta_C_oil=0.86, beta_H_oil=0.118, t_oil=350.0, O2_enrich=0.0,       # [PAPER Tables 3, 5]
              eps_p_ore=0.278, eps_c=0.45, eps_p_lime=0.20,                         # [PAPER 3 Table 1; Sections II-2, II-4]
              t_melt=1673.0, T_feed=298.0)                                          # [PAPER Section III-1]
@@ -268,7 +291,8 @@ def slag_SiO2(P):
     """SiO2 that goes into the slag, kmol/hr (charge - dust; before any silica reduction)."""
     src = [(P["W_ore"], P["ore"]), (P["W_coke"], P["coke"]), (P["W_Mn_ore"], P["Mn_ore"]), (P["W_lime"], P["lime"]),
            (P["W_silica"], dict(SiO2=1.0))]
-    return (sum(W * c.get("SiO2", 0.0) for W, c in src) - P["W_dust"] * P["dust"].get("SiO2", 0.0)) / M["SiO2"]
+    return (sum(W * c.get("SiO2", 0.0) for W, c in src) + pci_oxides(P).get("SiO2", 0.0)
+            - P["W_dust"] * P["dust"].get("SiO2", 0.0)) / M["SiO2"]
 
 def solid_mixture(P):
     """kg/hr of each component of the burden at the top (iron oxide as Fe2O3, as in C_h0).   [for 1970a Eqs. 18-38]"""
@@ -293,10 +317,11 @@ def overall_material_balance(P):
     Fe_in = P["W_ore"] * o["TFe"] + P["W_Mn_ore"] * P["Mn_ore"]["TFe"] + P["W_metal_Fe"]
     Wp = (Fe_in - P["W_dust"] * d["TFe"]) / pig["Fe"]                          # kg/hr
     # C  (Eq. 96), kmol C/hr that leaves as CO + CO2
-    C_gas = (P["W_coke"] * P["coke"]["C"] + P["W_oil"] * P["beta_C_oil"]) / M["C"] + P["W_lime"] / M["CaCO3"] \
+    inj = injectants(P)
+    C_gas = P["W_coke"] * P["coke"]["C"] / M["C"] + inj["C"] + P["W_lime"] / M["CaCO3"] \
             - P["W_dust"] * d["C"] / M["C"] - Wp * pig["C"] / M["C"]
-    # H2 (Eq. 98), kmol/hr
-    H2_gas = blast * P["Vb"] / 18000.0 + P["W_oil"] * P["beta_H_oil"] / M["H2"]
+    # H2 (Eq. 98), kmol/hr  (+ coal H and coal moisture, v6)
+    H2_gas = blast * P["Vb"] / 18000.0 + inj["H2"] + inj["H2O"]
     # O2 (Eq. 99), kmol O2/hr
     Fe_FeO = o["FeO"] * M["Fe"] / M["FeO"]                                     # Fe present as FeO
     Fe2O3 = (o["TFe"] - Fe_FeO) * M["Fe2O3"] / (2 * M["Fe"])                   # mass fraction Fe2O3
@@ -306,19 +331,20 @@ def overall_material_balance(P):
     O_dust = P["W_dust"] * ((d["TFe"] - dFe_FeO) * 3 * M["O"] / (2 * M["Fe"]) + d["FeO"] * M["O"] / M["FeO"]) / 32.0
     O2_gas = (O_ore - O_dust
               + Wp * pig["Mn"] / M["Mn"] / 2 + Wp * pig["Si"] / M["Si"]        # MnO -> Mn, SiO2 -> Si
-              + (0.21 + P["O2_enrich"]) * blast / NM3 + blast * P["Vb"] / 18000.0 / 2 + P["W_lime"] / M["CaCO3"])
+              + (0.21 + P["O2_enrich"]) * blast / NM3 + blast * P["Vb"] / 18000.0 / 2 + P["W_lime"] / M["CaCO3"]
+              + inj["O2"] + inj["H2O"] / 2)                                    # coal O and coal moisture (v6)
     # top gas (Eqs. 96-100), Nm3/hr.  eta_H2 = H2O/(H2 + H2O) at the top (1970a Section IV; 1967: 0)
     H2O_top = P.get("eta_H2", 0.0) * H2_gas                                    # kmol/hr
     O2_C = O2_gas - H2O_top / 2.0                                              # O2 that leaves with carbon (CO, CO2)
     xF = 2 * NM3 * (C_gas - O2_C); yF = NM3 * C_gas - xF
-    zF = (0.79 - P["O2_enrich"]) * blast; wF = NM3 * (H2_gas - H2O_top); vF = NM3 * H2O_top
+    zF = (0.79 - P["O2_enrich"]) * blast + NM3 * inj["N2"]; wF = NM3 * (H2_gas - H2O_top); vF = NM3 * H2O_top
     F0 = xF + yF + zF + wF + vF
     return dict(Wp=Wp, F0=F0, x0=xF / F0, y0=yF / F0, z0=zF / F0, w0=wF / F0, v0=vF / F0, C_gas=C_gas, O2_gas=O2_gas, H2_gas=H2_gas)
 
 def slag_rate(P, Wp):
     """Slag production W_s (kg/hr), condensed-phase balance.   [PAPER Eq. 101]"""
     src = [(P["W_ore"], P["ore"]), (P["W_coke"], P["coke"]), (P["W_Mn_ore"], P["Mn_ore"]), (P["W_lime"], P["lime"]),
-           (P["W_silica"], dict(SiO2=1.0))]
+           (P["W_silica"], dict(SiO2=1.0)), (1.0, pci_oxides(P))]                  # + coal ash (v6)
     tot = lambda ox: sum(W * c.get(ox, 0.0) for W, c in src) - P["W_dust"] * P["dust"].get(ox, 0.0)
     SiO2 = tot("SiO2") - Wp * P["pig"]["Si"] * M["SiO2"] / M["Si"]
     MnO = tot("MnO") - Wp * P["pig"]["Mn"] * M["MnO"] / M["Mn"]
@@ -336,6 +362,8 @@ def raceway_conditions(P, t_c=1800.0):
     H2O = blast * P["Vb"] / 18000.0
     C_oil, H2_oil = P["W_oil"] * P["beta_C_oil"] / M["C"], P["W_oil"] * P["beta_H_oil"] / M["H2"]
     CO, H2 = 2 * O2 + H2O, H2O + H2_oil
+    pc = pci_raceway(P)                                                          # v6: coal adds CO, H2, N2 (0 without PCI)
+    CO += pc["CO"]; H2 += pc["H2"]; N2 += pc["N2"]
     CO += P.get("hearth_CO", 0.0)          # CO made in the hearth (last FeO, Si, Mn reduced by coke) rises with the bosh gas
     n = CO + H2 + N2
     # ---- theoretical flame temperature, Eq. 91 (coefficients per kmol N2) ----
@@ -359,6 +387,10 @@ def raceway_conditions(P, t_c=1800.0):
     D_ = E - F_ + G - Hh + J
     C_ = (c_ + d_) * (2.93 * t_c + 1.0e-3 * t_c ** 2)
     Tt = (np.sqrt(B ** 2 + A * (C_ - D_)) - B) / A
+    if pc["n"] > 0:                                                                          # v6: PCI cools the flame
+        n0 = 2 * O2 + H2O + H2O + H2_oil + (0.79 - P["O2_enrich"]) * blast / NM3          # raceway gas without the coal
+        h = (n0 * gas_enthalpy_mean(Tt) + pc_heat(P, pc, t_c, Tt)) / (n0 + pc["n"])
+        Tt = gas_temperature_mean(h)
     Tm = (1 - P["eta_tuyere"]) * Tt + P["eta_tuyere"] * t_c                                  # Eq. 92
     Tm_raceway = Tm
     if P.get("heat_method", "paper") == "coupled":
@@ -369,7 +401,36 @@ def raceway_conditions(P, t_c=1800.0):
         n0 = n - nh
         H = n0 * gas_enthalpy_mean(Tm) + nh * gas_enthalpy_mean(Th) - Qrw
         Tm = gas_temperature_mean(H / max(n, 1e-9))
-    return dict(F1=NM3 * n, x1=CO / n, w1=H2 / n, z1=N2 / n, Tt=Tt, Tm=Tm, Tm_raceway=Tm_raceway)
+    return dict(F1=NM3 * n, x1=CO / n, w1=H2 / n, z1=N2 / n, Tt=Tt, Tm=Tm, Tm_raceway=Tm_raceway, n_raceway=n)
+
+
+def pci_raceway(P):
+    """Raceway gas added by the coal (v6), kmol/hr: coal C replaces coke C (same CO), coal O and moisture burn or gasify
+    extra coke carbon to CO, coal H gives H2, coal N gives N2."""
+    i = injectants(P); W = P.get("W_pci", 0.0)
+    if W <= 0:
+        return dict(CO=0.0, H2=0.0, N2=0.0, n=0.0, W=0.0)
+    c = P["pci"]
+    CO = 2 * i["O2"] + i["H2O"]
+    H2 = W * c.get("H", 0.0) / M["H2"] + i["H2O"]
+    return dict(CO=CO, H2=H2, N2=i["N2"], n=CO + H2 + i["N2"], W=W)
+
+
+def pc_heat(P, pc, t_c, T0):
+    """Heat (kcal/hr) that the coal adds to the raceway gas, relative to the same blast without coal, with the gas
+    enthalpy counted from 298 K (standard data; v6). Terms: coal C replaces coke C that would have entered hot (t_c);
+    coal O burns extra coke C to CO (exothermic); coal moisture + C -> CO + H2 (endothermic); decomposition of the
+    coal (endothermic); the ash is heated to the flame temperature (taken at T0)."""
+    c, W = P["pci"], pc["W"]
+    hC = lambda T: 5.0 * (T - 298.0)                                     # kcal/kmol carbon (mean cp 5 kcal/kmol K) [ASSUMED]
+    nC_coal = W * c.get("C", 0.0) / M["C"]; nO = W * c.get("O", 0.0) / 16.0; nW = W * c.get("H2O", 0.0) / 18.0
+    q = -nC_coal * hC(t_c)                                               # hot coke carbon no longer needed
+    q += nO * (26410.0 + hC(t_c))                                        # C + O -> CO, 110.5 MJ/kmol, coke C enters hot
+    q += nW * (-31380.0 + hC(t_c))                                       # H2O + C -> CO + H2, 131.3 MJ/kmol
+    q -= W * P.get("dH_pci", 1000.0) / 4.1868                            # decomposition, kJ/kg -> kcal/kg
+    q -= W * c.get("ash", 0.0) * 0.25 * (T0 - P.get("t_pci", 353.0))     # ash cp 0.25 kcal/kg K               [ASSUMED]
+    q += W * (1 - c.get("ash", 0.0)) * 0.3 * (P.get("t_pci", 353.0) - 298.0)  # coal sensible heat (small)
+    return q
 
 
 def gas_enthalpy_mean(T):
@@ -860,10 +921,11 @@ def add_profiles(P, res):
 def production(res):
     """Pig iron rate, carbon ratio, silicon in pig iron and H2 utilisation of one result."""
     P = res["P_used"]; Wp = res["mb"]["Wp"]
-    C_in = P["W_coke"] * P["coke"]["C"] + P["W_oil"] * P["beta_C_oil"]                       # kg C/hr charged + injected
+    C_in = P["W_coke"] * P["coke"]["C"] + injectants(P)["C"] * M["C"]                         # kg C/hr charged + injected
     Si_pig = res["fsi"][-1] * P["n_SiO2"] * M["Si"] / Wp * 100 if P.get("silica") else float("nan")
     return {"pig iron rate W_p (t/hr)": Wp / 1e3, "carbon ratio C_r (kg C/t pig)": C_in / (Wp / 1e3),
             "coke rate (kg/t pig)": P["W_coke"] / (Wp / 1e3),
+            "PCI rate (kg/t pig)": P.get("W_pci", 0.0) / (Wp / 1e3),
             "H2 utilisation at the top v0/(w0+v0)": res["v"][0] / max(res["w"][0] + res["v"][0], 1e-12),
             "coke conversion in the zone f_c": res["fc"][-1],
             "silica reduced in the slag f_Si": res["fsi"][-1] if P.get("silica") else float("nan"),
@@ -948,7 +1010,8 @@ def carbon_needed(res):
     coke C = C burnt at the tuyeres + C gasified in the zone (R2, R3, R6, 2 R8) + C dissolved in pig iron + C in the dust."""
     P = res["P_used"]; blast = 60.0 * P["Fb"]
     O2 = (0.21 + P["O2_enrich"]) * blast / NM3; H2O = blast * P["Vb"] / 18000.0
-    C_raceway = 2 * O2 + H2O - P["W_oil"] * P["beta_C_oil"] / M["C"]                  # kmol C/hr from coke at the tuyeres
+    i = injectants(P)
+    C_raceway = 2 * O2 + H2O + 2 * i["O2"] + i["H2O"] - i["C"]                        # kmol C/hr from coke at the tuyeres
     C_zone = integrate(res, res["R2"] + res["R3"] + res["R6"] + 2 * res["R8"])
     C_pig = res["mb"]["Wp"] * P["pig"]["C"] / M["C"]; C_dust = P["W_dust"] * P["dust"]["C"] / M["C"]
     C_hearth = P.get("hearth_CO", 0.0)                                                # C used by the hearth reactions

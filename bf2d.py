@@ -72,7 +72,7 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     d_ore_P = 1.0 / ((1.0 / P["dp"] - v_coke / P["dc"]) / v_ore) if v_ore > 0 else P["dp"]
     Q["dp"] = 1.0 / ((vo / d_ore_P + vc / P["dc"]) / s)
     # blast and oil
-    Q["Fb"] = P["Fb"] * gas_share[k]; Q["W_oil"] = P["W_oil"] * gas_share[k]
+    Q["Fb"] = P["Fb"] * gas_share[k]; Q["W_oil"] = P["W_oil"] * gas_share[k]; Q["W_pci"] = P.get("W_pci", 0.0) * gas_share[k]
     Q["hearth_CO"] = P.get("hearth_CO", 0.0) * gas_share[k]         # hearth gas rises with the blast of each ring
     Q["hearth_Qrw"] = P.get("hearth_Qrw", 0.0) * gas_share[k]       # coupled: heat taken from the raceway gas, by gas share
     # geometry: same shape, area x a
@@ -130,7 +130,11 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
     n = int(n or P.get("n_rings", 4)); profile = profile or P.get("oc_profile", "uniform")
     strength = P.get("oc_strength", 0.2) if strength is None else strength
     workers = default_workers(n) if workers is None else max(1, int(workers))
-    ore_f = ore_factors(n, profile, strength)
+    if profile == "charging":                       # v6: from the charging program (bfcharge)
+        import bfcharge
+        prof = bfcharge.profile_for(P); ore_f = bfcharge.ring_ore_factors(prof, n)
+    else:
+        prof = None; ore_f = ore_factors(n, profile, strength)
     a = np.full(n, 1.0 / n)
     same = init is not None and init.get("dim") == "2D" and len(init["gas_share"]) == n
     g = np.array(init["gas_share"]) if same else a.copy()
@@ -228,7 +232,7 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
     res = composite(P, rings, a)
     R = np.sqrt(np.cumsum(a))                                         # outer radius of each ring / wall radius
     r_mid = np.sqrt(np.cumsum(a) - a / 2)
-    res.update(dim="2D", rings=rings, area_share=a, gas_share=g, ore_factor=ore_f, r_out=R, r_mid=r_mid,
+    res.update(dim="2D", rings=rings, area_share=a, gas_share=g, ore_factor=ore_f, charging=prof, r_out=R, r_mid=r_mid,
                split_history=hist, profile=profile, strength=strength, stopped=stop[0], workers=workers if pool else 1,
                split_converged=bool(hist and hist[-1]["err"] < 2 * tol_dp), seconds_total=time.time() - tic, mode="analyse")
     if h is not None:

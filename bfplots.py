@@ -608,7 +608,11 @@ def plot_schematic(fig, P, res=None, dim="1D"):
     arrow((-5.0, -2.3), (-1.7, -2.3), sol); arrow((0, -1.4), (0, -0.1), sol)
     blast = 60 * P["Fb"]
     box(xl, H - 2.2, "S6", "Blast", "input", [f"{blast:,.0f} Nm³/hr · {P['Tb']:.0f} K", f"humidity {P['Vb']:.1f} g/Nm³ · O₂ +{100 * P['O2_enrich']:.1f} %"], gas)
-    box(xl, H + 1.4, "S7", "Oil", "input", [f"{P['W_oil'] / 1e3:.1f} t/hr · {P['t_oil']:.0f} K", f"C {100 * P['beta_C_oil']:.0f} · H {100 * P['beta_H_oil']:.1f} %"], gas)
+    if P.get("W_pci", 0.0) > 0:
+        box(xl, H + 1.4, "S7", "Oil + coal (PCI)", "input", [f"oil {P['W_oil'] / 1e3:.1f} t/hr · coal {P['W_pci'] / 1e3:.1f} t/hr",
+            f"{P.get('n_tuyeres', 24)} tuyeres × {1000 * P.get('d_tuyere', 0.17):.0f} mm"], gas)
+    else:
+        box(xl, H + 1.4, "S7", "Oil", "input", [f"{P['W_oil'] / 1e3:.1f} t/hr · {P['t_oil']:.0f} K", f"C {100 * P['beta_C_oil']:.0f} · H {100 * P['beta_H_oil']:.1f} %"], gas)
     xj = -Rh - 3.0
     ax.plot([xl + 9.6, xj], [H - 2.2, H - 2.2], color=gas, lw=1.3); ax.plot([xl + 9.6, xj], [H + 1.4, H + 1.4], color=gas, lw=1.3)
     ax.plot([xj, xj], [H - 2.2, H + 1.4], color=gas, lw=1.3); arrow((xj, H), (-Rh - 1.0, H), gas)
@@ -741,3 +745,45 @@ def plot_balance(fig, res):
                  fontweight="bold", fontsize=12, y=0.995)
     fig.text(0.5, 0.962, "band width = size of the stream · green = in, red = out, grey = not closed (in − out) · "
              "closure badge: green < 1 %, yellow < 5 %", ha="center", fontsize=8.8, color=TH["muted"])
+
+
+# ----------------------------------------------------------------------------- v6: charging and design check
+def plot_charging(fig, prof, n_rings=8, title="Burden distribution from the charging program"):
+    """Layers of one charge across the throat radius, the ore share and the ring factors used by 2-D."""
+    import bfcharge
+    fig.clear()
+    gs = fig.add_gridspec(1, 3, width_ratios=[1.4, 1, 1], wspace=0.32, left=0.06, right=0.98, top=0.86, bottom=0.14)
+    rn = prof["r_norm"]; R = prof["r"][-1]
+    a0 = fig.add_subplot(gs[0, 0])
+    base = prof["surface"] - prof["t_ore"] - prof["t_coke"]
+    a0.fill_between(rn, base, base + prof["t_coke"], color="#4D4D4D", alpha=0.85, lw=0, label="coke layer")
+    a0.fill_between(rn, base + prof["t_coke"], prof["surface"], color="#C0504D", alpha=0.85, lw=0, label="ore layer")
+    a0.plot(rn, prof["surface"], color="k", lw=0.8)
+    for k, v in prof["landing"].items():
+        col = "#4D4D4D" if k.startswith("coke") else "#C0504D"
+        a0.axvline(v / R, color=col, lw=0.6, ls=":", alpha=0.7)
+    a0.set_xlabel("radius r / R (0 = centre, 1 = wall)"); a0.set_ylabel("height of the burden (m)")
+    a0.set_title("one charge: coke and ore layers (dotted: landing points)", fontsize=9); a0.legend(loc="lower left", fontsize=8)
+    a1 = fig.add_subplot(gs[0, 1])
+    a1.plot(rn, prof["ore_share"], color="#C0504D"); a1.set_ylim(0, 1)
+    a1.set_xlabel("radius r / R"); a1.set_ylabel("ore share of the layer volume"); a1.set_title("ore / (ore + coke)", fontsize=9)
+    a2 = fig.add_subplot(gs[0, 2])
+    f = bfcharge.ring_ore_factors(prof, n_rings)
+    a2.bar(np.arange(1, n_rings + 1), f, color="#C0504D", alpha=0.85); a2.axhline(1, color="k", lw=0.6)
+    a2.set_xlabel("ring (1 = centre)"); a2.set_ylabel("ore share / mean"); a2.set_title(f"ore factor of {n_rings} rings (2-D)", fontsize=9)
+    fig.suptitle(title, fontsize=11)
+
+
+def plot_design(fig, res):
+    """Design check: charging profile (2-D with the charging program) or a tuyere / raceway summary."""
+    import bfdesign, bfcharge
+    P = res["P_used"]
+    try:
+        prof = res.get("charging") or bfcharge.profile_for(P)
+    except Exception:
+        prof = None
+    if prof is not None:
+        plot_charging(fig, prof, int(P.get("n_rings", 8)),
+                      "Burden distribution of this case's charging program" + ("" if res.get("charging") else " (not used: 1-D run)"))
+    else:
+        fig.clear(); fig.text(0.5, 0.5, "No charging program", ha="center")

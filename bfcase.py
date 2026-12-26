@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "5.0"
+APP_VERSION = "6.0"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -41,6 +41,20 @@ OPERATION_FIELDS = {
     ],
     "Top": [
         ("P0", "Top pressure (absolute)", "kgf/cm²", 1e-4, 3, 1.0, 5.0, 0.01, "Absolute gas pressure at the stock line."),
+    ],
+    "Tuyeres (v6)": [
+        ("n_tuyeres", "Number of tuyeres", "", 1, 0, 4, 60, 1, "Not given in the papers (assumed 24 for B.F. A and D). Used for the tuyere velocity, kinetic energy and raceway depth."),
+        ("d_tuyere", "Tuyere diameter (inner)", "mm", 1000, 0, 60, 300, 5, "Not given in the papers (assumed 170 mm)."),
+    ],
+    "Pulverised coal injection (v6)": [
+        ("W_pci", "Coal rate", "t/hr", 1e-3, 2, 0, 120, 0.5, "Pulverised coal through the tuyeres (0 = no PCI, as in the papers). Coal C replaces coke C at the tuyeres."),
+        ("pci.C", "Coal C", "%", 100, 1, 0, 100, 0.5, "Coal analysis, mass % (typical values)."),
+        ("pci.H", "Coal H", "%", 100, 2, 0, 20, 0.1, ""),
+        ("pci.O", "Coal O", "%", 100, 2, 0, 30, 0.1, ""),
+        ("pci.N", "Coal N", "%", 100, 2, 0, 5, 0.1, ""),
+        ("pci.ash", "Coal ash", "%", 100, 2, 0, 30, 0.1, "Ash goes to the slag (analysis assumed: 50 % SiO₂, 32 % Al₂O₃, …)."),
+        ("pci.H2O", "Coal moisture", "%", 100, 2, 0, 15, 0.1, ""),
+        ("dH_pci", "Decomposition heat", "kJ/kg", 1, 0, 0, 3000, 50, "Heat to break the coal into C, H₂, O, N. Typical about 1000 kJ/kg; it varies with the coal [ASSUMED]."),
     ],
 }
 
@@ -86,7 +100,8 @@ DIST_FIELDS = {
          "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
     ],
 }
-OC_PROFILES = {"Uniform": "uniform", "More coke in the centre": "centre coke", "More coke at the wall": "wall coke"}
+OC_PROFILES = {"Uniform": "uniform", "More coke in the centre": "centre coke", "More coke at the wall": "wall coke",
+               "From the charging program (v6)": "charging"}
 DIM_LABELS = {"1D": "1-D (height)", "2D": "2-D (height × radius)"}
 
 PARAMETER_FIELDS = {
@@ -239,6 +254,11 @@ def preset_case(furnace="A", model="1970b", mode="analyse"):
     inputs["bed_volumes"] = {k: inputs["bed_volumes"].get(k, 0.0) for k in ["sinter", "ore", "metal", "lime", "Mn_ore", "silica", "coke"]}
     geo = {k: P["geo"][k] for k in GEOMETRY_KEYS}
     src = {mm["key"]: f"B.F. ({furnace}) — Muchi 1967" for mm in ALL_MATERIALS if mm["comps"]}
+    import bfcharge
+    inputs["charging"] = dict(program={k: [list(x) for x in v] for k, v in bfcharge.DEFAULT_PROGRAM.items()},
+                              settings=dict(bfcharge.DEFAULTS))
+    inputs["burden_mix"] = dict(on=False, ref_dp=P["dp_ore"], ref_N=P["N_ore"],
+                                materials=[dict(name="Ore mix of the paper", share=1.0, size=P["dp_ore"], analysis=dict(P["ore"]))])
     return dict(app_version=APP_VERSION, name=f"B.F. ({furnace})", preset=furnace, mode=mode, dim="1D", geometry=geo, inputs=inputs,
                 material_source=src, solver=dict(SOLVER_DEFAULTS))
 
@@ -293,9 +313,33 @@ def set_value(inputs, key, value):
         inputs[key] = value
 
 
+BURDEN_TYPES = {   # typical analyses for new burden materials (mass fractions; size in m)            [ASSUMED, typical]
+    "Sinter": dict(size=0.015, analysis=dict(TFe=0.575, FeO=0.08, SiO2=0.052, CaO=0.095, MgO=0.017, MnO=0.003, Al2O3=0.018, TiO2=0.002)),
+    "Pellets": dict(size=0.012, analysis=dict(TFe=0.655, FeO=0.01, SiO2=0.035, CaO=0.01, MgO=0.005, MnO=0.001, Al2O3=0.006, TiO2=0.001)),
+    "Lump ore": dict(size=0.020, analysis=dict(TFe=0.630, FeO=0.005, SiO2=0.040, CaO=0.002, MgO=0.001, MnO=0.002, Al2O3=0.020, TiO2=0.001)),
+}
+
+
+def apply_burden_mix(inp):
+    """v6: when the burden mix is on, the ore analysis is the share-weighted mix of the materials, the ore size the
+    share-weighted size, and the number of ore particles per m3 changes with the size (same ore volume)."""
+    bm = inp.get("burden_mix") or {}
+    mats = [x for x in bm.get("materials", []) if x.get("share", 0) > 0]
+    if not bm.get("on") or not mats:
+        return inp
+    tot = sum(x["share"] for x in mats)
+    keys = set().union(*[x["analysis"].keys() for x in mats])
+    inp["ore"] = {k: sum(x["share"] * x["analysis"].get(k, 0.0) for x in mats) / tot for k in keys}
+    d = sum(x["share"] * x["size"] for x in mats) / tot
+    inp["dp_ore"] = d
+    inp["N_ore"] = bm.get("ref_N", inp["N_ore"]) * (bm.get("ref_dp", d) / d) ** 3
+    inp["Ch0"], inp["CL0"] = ch0_from_raw_material(inp)
+    return inp
+
+
 def params_from_case(case):
     """Model parameter dictionary P from a case (same form as make_parameters)."""
-    P = copy.deepcopy(case["inputs"])
+    P = apply_burden_mix(copy.deepcopy(case["inputs"]))
     P["name"] = case.get("name", "case")
     P["geo"] = m.complete_geometry({k: float(v) for k, v in case["geometry"].items()})
     for k in ("n_grid", "drift_tol", "window", "max_iter", "warm_start"):
@@ -389,6 +433,10 @@ def kpis(res):
     s = m.summary(res); P = res["P_used"]; model = P.get("model", "1967"); mode = res.get("mode", "analyse")
     rows = [("Model / mode", f"{model} · {mode} · heat balance: {HEAT_METHOD_SHORT.get(P.get('heat_method', 'paper'), '?')}"
                             + (" · kinetics: later onset" if P.get("kinetics") == "high_E" else ""))]
+    if "rw" in res:
+        rows.append(("Flame temperature RAFT", f"{res['rw']['Tt']:.0f} K ({res['rw']['Tt'] - 273.15:.0f} °C)"))
+    if P.get("W_pci", 0.0) > 0:
+        rows.append(("PCI rate", f"{P['W_pci'] / (res['mb']['Wp'] / 1e3):.0f} kg/t pig ({P['W_pci'] / 1e3:.1f} t/hr)"))
     if mode == "estimate":
         o = res.get("outer")
         rows += [("Pig iron rate W_p (result)", f"{s['pig iron rate W_p (t/hr)']:.1f} t/hr"),

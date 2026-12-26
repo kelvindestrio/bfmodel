@@ -50,7 +50,10 @@ def balances(res):
     d = P["dust"]; dust_fe3, dust_fe2 = _fe_split(d)
     ore_fe3, ore_fe2 = _fe_split(P["ore"]); mn_fe3, mn_fe2 = _fe_split(P["Mn_ore"])
 
-    C_in = [("Coke", P["W_coke"] * P["coke"]["C"]), ("Oil", P["W_oil"] * P["beta_C_oil"]), ("Limestone (CaCO₃)", n_lime * MW["C"])]
+    pcC = P.get("W_pci", 0.0) * P.get("pci", {}).get("C", 0.0); i_ = m.injectants(P)
+    C_in = [("Coke", P["W_coke"] * P["coke"]["C"]), ("Oil", P["W_oil"] * P["beta_C_oil"]), ("Coal (PCI)", pcC),
+            ("Limestone (CaCO₃)", n_lime * MW["C"])]
+    C_in = [(n_, v) for n_, v in C_in if v > 0 or n_ == "Coke"]
     C_out = [("Top gas CO", g["CO"] * MW["C"]), ("Top gas CO₂", g["CO2"] * MW["C"]), ("Hot metal", Wp * pig["C"]),
              ("Dust", P["W_dust"] * d.get("C", 0.0))]
 
@@ -62,7 +65,9 @@ def balances(res):
     O_in = [("Blast O₂", 2 * O2b * MW["O"]), ("Blast moisture", H2Ob * MW["O"]),
             ("Iron ore (Fe₂O₃, FeO)", O_ox(P["W_ore"], ore_fe3, ore_fe2)), ("Mn ore (Fe₂O₃, MnO reduced)",
              O_ox(P["W_Mn_ore"], mn_fe3, mn_fe2) + Wp * pig["Mn"] / MW["Mn"] * MW["O"]),
-            ("SiO₂ reduced to Si", Wp * pig["Si"] / MW["Si"] * 2 * MW["O"]), ("Limestone CO₂", n_lime * 2 * MW["O"])]
+            ("SiO₂ reduced to Si", Wp * pig["Si"] / MW["Si"] * 2 * MW["O"]), ("Limestone CO₂", n_lime * 2 * MW["O"]),
+            ("Coal O and moisture (PCI)", (2 * i_["O2"] + i_["H2O"]) * MW["O"])]
+    O_in = [(n_, v) for n_, v in O_in if v > 0 or n_.startswith("Blast O")]
     O_out = [("Top gas CO", g["CO"] * MW["O"]), ("Top gas CO₂", g["CO2"] * 2 * MW["O"]), ("Top gas H₂O", g["H2O"] * MW["O"]),
              ("Dust (FeO, Fe₂O₃)", O_ox(P["W_dust"], dust_fe3, dust_fe2))]
 
@@ -83,7 +88,8 @@ def balances(res):
              ("Blast moisture split", min(g["H2O"] - H2Ob, 0.0) * -241.8e3 * kJ),
              ("Hot metal (sensible)", Wp * H_hm), ("Slag (sensible)", Ws * H_sl),
              ("Top gas (sensible)", g["F"] * 0.33 * (g["T"] - 298)),
-             ("Shaft wall loss", P["Qw"]), ("Hearth loss", float(P.get("Q_hearth", 0.0)) if h else 0.0)]
+             ("Shaft wall loss", P["Qw"]), ("Hearth loss", float(P.get("Q_hearth", 0.0)) if h else 0.0),
+             ("Coal decomposition (PCI)", P.get("W_pci", 0.0) * P.get("dH_pci", 1000.0) * kJ)]
     E_out = [(n, v) for n, v in E_out if abs(v) > 1.0]
 
     out = {}

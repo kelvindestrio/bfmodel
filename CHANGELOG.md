@@ -3,6 +3,26 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 6.0 (2026-12-27)
+For checking a new furnace design. B.F. (A) and B.F. (D) stay as presets; with no PCI, no burden mix and the
+assumed-profile 2-D option the results are the same as 5.0.
+
+- **Tuyeres & raceway** (Setup → Tuyeres & PCI): number and diameter of the tuyeres → tuyere velocity, kinetic
+  energy, raceway depth (D_R = 0.409 pf^0.693 d_t, ISIJ Int. 62 (2022) No. 3), bosh gas volume and index, flame
+  temperature. B.F. (A)/(D) tuyeres are not in the papers: 24 × 170 mm assumed (about 230 m/s).
+- **Pulverised coal injection**: coal rate and analysis. Coal C replaces coke C at the tuyeres, coal O and moisture
+  burn or gasify extra coke C, coal H and N go to the gas, the ash to the slag. The flame temperature drop is
+  worked out from a heat balance with standard data (decomposition heat 1000 kJ/kg assumed). Enters all balances.
+- **Burden mix** (Setup → Charging & mix): sinter / pellets / lump ore with their own analysis, share and size; the
+  model uses the share-weighted analysis and size (typical analyses offered for new materials).
+- **Charging model** (bfcharge.py): bell-less chute (angle program) or bell → trajectory, heaps with the angle of
+  repose, several charges until steady → ore and coke layer thickness across the radius. 2-D can use it
+  ("From the charging program") instead of an assumed ore/coke profile. Live preview in Setup.
+- **Design check** result tab: working volume, productivity, coke/coal/oil rates, tuyere velocity, kinetic energy,
+  raceway depth (≤ 1.3 m), RAFT (≥ 2050 °C modern window), bosh gas index, top gas temperature (≥ 110 °C), highest
+  gas velocity (2–5 m/s), gas pressure drop vs burden weight, hot metal. Traffic lights; hover a row for the source.
+- Not included yet: flooding of the dripping zone, refractory/cooling design, hearth drainage.
+
 ## 5.0 (2026-12-27)
 Same furnace dimensions and inputs as the papers (B.F. A and D), so all results can be compared with the paper and
 with version 4.x.

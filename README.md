@@ -1,4 +1,4 @@
-# Blast Furnace Model 5.0 (desktop program)
+# Blast Furnace Model 6.0 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -58,14 +58,21 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
 | **Solution loss** | **Paper** or **Later onset** (v5 option, starts near 1150–1200 K) |
 
 **Setup tabs**: **Overview** (furnace and streams drawn to scale), **Furnace** (dimensions + hearth), **Burden**
-(materials, analyses, dust ratio, burden distribution for 2-D), **Tuyeres** (blast, oil, top pressure), **Advanced**
-(bed and particle data, model switches, heat balance method, hearth calibration, solver). You normally only need the
-first four.
+(materials, analyses, dust ratio, burden distribution for 2-D), **Charging & mix** (burden mix of sinter / pellets /
+lump ore, charging device and program with a preview), **Tuyeres & PCI** (blast, O₂, top pressure, number and size
+of tuyeres, pulverised coal), **Advanced** (bed and particle data, model switches, heat balance method, hearth
+calibration, solver).
+
+**Checking a new furnace (v6)**: start from B.F. (A) or (D), change the dimensions in Furnace, the burden and
+charging in Charging & mix, the blast, tuyeres and coal in Tuyeres & PCI. Run (Estimate finds the ore and coke for
+the target hot metal temperature) and open **Design check**. The further the design is from B.F. (A), the more the
+results are an extrapolation: if you have plant data of a similar furnace, run it in Analyse and recalibrate the
+hearth first (Advanced).
 
 **Result tabs**: **Overview** (key numbers as cards, main profiles, all numbers), **Inside the furnace** (choose a plot:
 temperatures, furnace and streams, flow and pressure, reactions, burden, maps), **2-D** (only for 2-D runs),
-**Balances** (C, Fe, O, energy Sankey diagrams, table and model checks), **Hearth & Rist**, **Compare** (runs side by
-side with the plant / paper values). **Export ▾** saves a plot or everything to Excel.
+**Balances** (C, Fe, O, energy Sankey diagrams, table and model checks), **Hearth & Rist**, **Design check**
+(traffic-light checks with sources), **Compare** (runs side by side with the plant / paper values). **Export ▾** saves a plot or everything to Excel.
 
 **Heat balance methods** (Advanced): **Coupled (v5, default)**, Paper (v4), Rist (v4). Coupled = hearth pool energy
 balance, with the heat the liquid takes near the raceway removed from the bosh gas and the hearth CO entering at the

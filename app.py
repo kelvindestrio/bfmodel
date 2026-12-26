@@ -734,28 +734,218 @@ class BurdenTab(QWidget):
         self.prof.blockSignals(False)
 
 
+CHARGE_FIELDS = [
+    ("chute_length", "Chute length", "m", 1, 2, 0.5, 8, 0.1, "Bell-less top: length of the rotating chute."),
+    ("pivot_height", "Pivot above the stock line", "m", 1, 2, 0.2, 10, 0.1, "Height of the chute pivot (or bell bottom) above the stock line."),
+    ("mu", "Friction on the chute", "", 1, 2, 0, 0.9, 0.05, "Friction coefficient between burden and chute or bell."),
+    ("v0", "Entry velocity", "m/s", 1, 2, 0, 10, 0.1, "Velocity of the material entering the chute (or bell)."),
+    ("repose_coke", "Angle of repose, coke", "°", 1, 1, 15, 50, 0.5, "Slope of a coke heap on the burden surface."),
+    ("repose_ore", "Angle of repose, ore", "°", 1, 1, 15, 50, 0.5, "Slope of an ore heap."),
+    ("bell_diameter", "Bell diameter", "m", 1, 2, 1, 10, 0.1, "Bell top only."),
+    ("bell_angle", "Bell slope (from horizontal)", "°", 1, 1, 30, 75, 0.5, "Bell top only."),
+    ("bell_length", "Sliding length on the bell", "m", 1, 2, 0.2, 4, 0.1, "Bell top only."),
+]
+MIX_COLS = [("share", "Share %", 100), ("size", "Size mm", 1000), ("TFe", "TFe %", 100), ("FeO", "FeO %", 100),
+            ("SiO2", "SiO₂ %", 100), ("CaO", "CaO %", 100), ("Al2O3", "Al₂O₃ %", 100), ("MgO", "MgO %", 100)]
+
+
+def _cell_float(table, i, j, default=0.0):
+    it = table.item(i, j)
+    try:
+        return float(str(it.text()).replace(",", "."))
+    except Exception:
+        return default
+
+
+class ChargingTab(QWidget):
+    """v6: burden mix (sinter / pellets / lump ore) and the charging program (chute or bell) with a live preview."""
+    def __init__(self, main):
+        super().__init__()
+        self.main = main; self.spins = []; self.busy = False
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0)
+        # ---- burden mix
+        mb = QGroupBox("Burden mix (v6)"); ml = QVBoxLayout(mb)
+        h = QLabel("Iron-bearing materials and their share. When on, the ore analysis and size used by the model are the "
+                   "share-weighted mix. Off = the ore analysis of the Burden tab (as in the paper).")
+        h.setObjectName("hint"); h.setWordWrap(True); ml.addWidget(h)
+        self.mix_on = QCheckBox("use the burden mix"); self.mix_on.toggled.connect(self.mix_toggled); ml.addWidget(self.mix_on)
+        self.mix = QTableWidget(0, len(MIX_COLS) + 1)
+        self.mix.setHorizontalHeaderLabels(["Material"] + [c[1] for c in MIX_COLS]); self.mix.verticalHeader().setVisible(False)
+        self.mix.itemChanged.connect(self.mix_edited); self.mix.setMinimumHeight(150); ml.addWidget(self.mix)
+        row = QHBoxLayout()
+        for name in bc.BURDEN_TYPES:
+            b = QPushButton(f"Add {name.lower()}"); b.clicked.connect(lambda _=False, n=name: self.add_material(n)); row.addWidget(b)
+        rm = QPushButton("Remove selected"); rm.clicked.connect(self.remove_material); row.addWidget(rm); row.addStretch(1)
+        ml.addLayout(row); ll.addWidget(mb)
+        # ---- charging device
+        dbox, dform = field_box("Charging device (v6)", CHARGE_FIELDS, self.setting_changed, self.spins,
+                                "Not in the papers: typical values, change them for your furnace.")
+        self.device = QComboBox(); self.device.addItems(["Bell-less top (rotating chute)", "Bell top"])
+        self.device.currentIndexChanged.connect(self.device_changed); dform.insertRow(1, QLabel("Device"), self.device)
+        ll.addWidget(dbox)
+        # ---- program
+        pbox = QGroupBox("Charging program: chute angle from the vertical and share of each dump"); pl = QHBoxLayout(pbox)
+        self.prog = {}
+        for mat in ("coke", "ore"):
+            col = QVBoxLayout(); col.addWidget(QLabel(mat.capitalize()))
+            t = QTableWidget(0, 2); t.setHorizontalHeaderLabels(["Angle °", "Share %"]); t.verticalHeader().setVisible(False)
+            t.itemChanged.connect(lambda _it, mm=mat: self.prog_edited(mm)); t.setMinimumHeight(170); col.addWidget(t)
+            rr = QHBoxLayout(); a = QPushButton("Add"); a.clicked.connect(lambda _=False, mm=mat: self.add_dump(mm))
+            d = QPushButton("Remove"); d.clicked.connect(lambda _=False, mm=mat: self.remove_dump(mm)); rr.addWidget(a); rr.addWidget(d)
+            col.addLayout(rr); pl.addLayout(col); self.prog[mat] = t
+        ll.addWidget(pbox)
+        use = QPushButton("Use this program for 2-D runs"); use.clicked.connect(self.use_for_2d); ll.addWidget(use)
+        ll.addStretch(1)
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout(); top.addWidget(QLabel("Preview (one charge, steady state)")); top.addStretch(1)
+        up = QPushButton("Update preview"); up.clicked.connect(self.preview); top.addWidget(up); rl.addLayout(top)
+        self.plot = PlotPanel(figsize=(9, 4.4)); rl.addWidget(self.plot, 1)
+        self.info = QLabel(""); self.info.setObjectName("hint"); self.info.setWordWrap(True); rl.addWidget(self.info)
+        split = QSplitter(Qt.Horizontal); split.addWidget(scroll(left)); split.addWidget(right)
+        split.setStretchFactor(0, 2); split.setStretchFactor(1, 3)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(split)
+
+    # ---- helpers
+    def inp(self):
+        return self.main.case["inputs"]
+
+    def ch(self):
+        import bfcharge
+        c = self.inp().setdefault("charging", {})
+        c.setdefault("program", {k: [list(x) for x in v] for k, v in bfcharge.DEFAULT_PROGRAM.items()})
+        c.setdefault("settings", dict(bfcharge.DEFAULTS))
+        return c
+
+    def mix_state(self):
+        return self.inp().setdefault("burden_mix", dict(on=False, ref_dp=self.inp().get("dp_ore", 0.019),
+                                                         ref_N=self.inp().get("N_ore", 4.49e4), materials=[]))
+
+    # ---- burden mix
+    def mix_toggled(self, v):
+        if self.main.loading or self.busy: return
+        self.mix_state()["on"] = bool(v); self.main.inputs_changed()
+
+    def add_material(self, name):
+        t = bc.BURDEN_TYPES[name]
+        self.mix_state()["materials"].append(dict(name=name, share=0.0, size=t["size"], analysis=dict(t["analysis"])))
+        self.refresh_mix(); self.main.inputs_changed()
+
+    def remove_material(self):
+        r = self.mix.currentRow() if hasattr(self.mix, "currentRow") else -1
+        mats = self.mix_state()["materials"]
+        if isinstance(r, int) and 0 <= r < len(mats):
+            mats.pop(r); self.refresh_mix(); self.main.inputs_changed()
+
+    def mix_edited(self, *_):
+        if self.busy or self.main.loading: return
+        mats = self.mix_state()["materials"]
+        for i, mt in enumerate(mats):
+            it = self.mix.item(i, 0)
+            try: mt["name"] = str(it.text())
+            except Exception: pass
+            for j, (key, _, sc) in enumerate(MIX_COLS, start=1):
+                v = _cell_float(self.mix, i, j, None)
+                if v is None: continue
+                if key in ("share", "size"): mt[key] = v / sc
+                else: mt["analysis"][key] = v / sc
+        self.main.inputs_changed()
+
+    def refresh_mix(self):
+        self.busy = True
+        bm = self.mix_state(); mats = bm["materials"]
+        self.mix_on.setChecked(bool(bm.get("on")))
+        self.mix.setRowCount(len(mats))
+        for i, mt in enumerate(mats):
+            self.mix.setItem(i, 0, QTableWidgetItem(mt["name"]))
+            for j, (key, _, sc) in enumerate(MIX_COLS, start=1):
+                v = mt[key] if key in ("share", "size") else mt["analysis"].get(key, 0.0)
+                self.mix.setItem(i, j, QTableWidgetItem(f"{v * sc:.4g}"))
+        self.busy = False
+
+    # ---- charging
+    def setting_changed(self, key, value):
+        if self.main.loading or self.busy: return
+        self.ch()["settings"][key] = value; self.main.inputs_changed()
+
+    def device_changed(self, i):
+        if self.main.loading or self.busy: return
+        self.ch()["settings"]["device"] = "chute" if i == 0 else "bell"; self.main.inputs_changed(); self.preview()
+
+    def add_dump(self, mat):
+        self.ch()["program"][mat].append([40.0, 0.1]); self.refresh_prog(); self.main.inputs_changed()
+
+    def remove_dump(self, mat):
+        t = self.prog[mat]; r = t.currentRow() if hasattr(t, "currentRow") else -1
+        p = self.ch()["program"][mat]
+        if isinstance(r, int) and 0 <= r < len(p) and len(p) > 1:
+            p.pop(r); self.refresh_prog(); self.main.inputs_changed()
+
+    def prog_edited(self, mat):
+        if self.busy or self.main.loading: return
+        t = self.prog[mat]; p = self.ch()["program"][mat]
+        for i, d in enumerate(p):
+            a, w = _cell_float(t, i, 0, None), _cell_float(t, i, 1, None)
+            if a is not None: d[0] = a
+            if w is not None: d[1] = w / 100.0
+        self.main.inputs_changed()
+
+    def refresh_prog(self):
+        self.busy = True
+        for mat, t in self.prog.items():
+            p = self.ch()["program"].get(mat, [])
+            t.setRowCount(len(p))
+            for i, (a, w) in enumerate(p):
+                t.setItem(i, 0, QTableWidgetItem(f"{a:.1f}")); t.setItem(i, 1, QTableWidgetItem(f"{100 * w:.1f}"))
+        self.busy = False
+
+    def use_for_2d(self):
+        self.inp()["oc_profile"] = "charging"; self.main.inputs_changed(); self.main.setup.burden.refresh()
+        self.main.status.setText("2-D runs now use the burden distribution of the charging program.")
+
+    def preview(self):
+        try:
+            import bfcharge
+            P = bc.params_from_case(self.main.case); prof = bfcharge.profile_for(P)
+            bp.plot_charging(self.plot.fig, prof, int(self.inp().get("n_rings", 8))); self.plot.draw()
+            land = ", ".join(f"{k}: {v / prof['r'][-1]:.2f}" for k, v in prof["landing"].items())
+            self.info.setText(f"Landing points (r/R): {land}. Mean layer per charge {prof['mean_thickness']:.2f} m.")
+        except Exception as e:
+            self.info.setText(f"Preview not possible: {e}")
+
+    def refresh(self):
+        self.busy = True
+        st = self.ch()["settings"]
+        for sp in self.spins:
+            sp.blockSignals(True); setv(sp, float(st.get(sp.field[0], 0.0)) * sp.field[3]); sp.blockSignals(False)
+        self.device.blockSignals(True); self.device.setCurrentIndex(0 if st.get("device", "chute") == "chute" else 1)
+        self.device.blockSignals(False)
+        self.busy = False
+        self.refresh_mix(); self.refresh_prog(); self.preview()
+
+
 class SetupPage(QWidget):
     def __init__(self, main):
         super().__init__()
         self.tabs = QTabWidget()
         self.overview = OverviewTab(main); self.furnace = FurnaceTab(main); self.dimension = self.furnace
         self.burden = BurdenTab(main); self.raw = self.burden.raw
-        self.operation = FormTab(main, bc.OPERATION_FIELDS, intro="Blast, injection (rate and analysis in the Burden tab) and top "
-                                 "pressure. The raceway gas and flame temperature are calculated from these.")
-        self.parameter = ParameterTab(main); self.model = ModelSolverTab(main)
+        self.operation = FormTab(main, bc.OPERATION_FIELDS, intro="Blast, injection (oil rate and analysis in the Burden tab), top "
+                                 "pressure, tuyeres and pulverised coal. The raceway gas, flame temperature, tuyere velocity "
+                                 "and raceway depth are calculated from these.")
+        self.parameter = ParameterTab(main); self.model = ModelSolverTab(main); self.charging = ChargingTab(main)
         adv = QWidget(); al = QVBoxLayout(adv); al.setContentsMargins(0, 0, 0, 0)
         note = QLabel("You normally do not need to change anything here: the presets set it. Bed and particle data, model "
                       "switches, the heat balance method and the solver.")
         note.setObjectName("hint"); note.setWordWrap(True); al.addWidget(note)
         sub = QTabWidget(); sub.addTab(self.model, "Model && solver"); sub.addTab(self.parameter, "Bed && particles"); al.addWidget(sub, 1)
         for w, name in [(self.overview, "Overview"), (self.furnace, "Furnace"), (self.burden, "Burden"),
-                        (self.operation, "Tuyeres"), (adv, "Advanced")]:
+                        (self.charging, "Charging && mix"), (self.operation, "Tuyeres && PCI"), (adv, "Advanced")]:
             self.tabs.addTab(w, name)
         self.tabs.currentChanged.connect(lambda i: self.overview.refresh() if i == 0 else None)
         lay = QVBoxLayout(self); lay.setContentsMargins(16, 10, 16, 10); lay.addWidget(self.tabs)
 
     def refresh(self):
-        for t in (self.furnace, self.burden, self.operation, self.parameter, self.model, self.overview): t.refresh()
+        for t in (self.furnace, self.burden, self.charging, self.operation, self.parameter, self.model, self.overview): t.refresh()
 
 
 # ============================================================================= PROGRESS
@@ -928,7 +1118,7 @@ class PlotSwitcher(QWidget):
 
 
 class ResultPage(QWidget):
-    """Results in six tabs: Overview · Inside the furnace · 2-D · Balances · Hearth & Rist · Compare."""
+    """Results in seven tabs: Overview · Inside the furnace · 2-D · Balances · Hearth & Rist · Design check · Compare."""
     def __init__(self, main):
         super().__init__()
         self.main = main
@@ -1005,7 +1195,17 @@ class ResultPage(QWidget):
         hl.addWidget(card(self.hearth_table, "Hearth (liquid pool)"))
         self.rist_plot = PlotPanel(figsize=(14, 7)); hl.addWidget(self.rist_plot, 1)
         self.tabs.addTab(hw, "Hearth && Rist")
-        # ---- 6. compare
+        # ---- 6. design check (v6)
+        dw = QWidget(); dl = QVBoxLayout(dw); dl.setContentsMargins(0, 8, 0, 0); spd = QSplitter(Qt.Vertical)
+        self.design_table = QTableWidget(0, 5)
+        self.design_table.setHorizontalHeaderLabels(["Group", "Check", "Value", "Reference", "Status"])
+        self.design_table.verticalHeader().setVisible(False); self.design_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.design_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        spd.addWidget(card(self.design_table, "Design check (hover a row for the source of the limit)"))
+        self.design_plot = PlotPanel(figsize=(13, 4.6)); spd.addWidget(self.design_plot)
+        spd.setStretchFactor(0, 3); spd.setStretchFactor(1, 2); dl.addWidget(spd)
+        self.tabs.addTab(dw, "Design check")
+        # ---- 7. compare
         cmpw = QWidget(); cl = QHBoxLayout(cmpw); cl.setContentsMargins(0, 8, 0, 0)
         self.cmp_list = QListWidget(); self.cmp_list.setMaximumWidth(320); self.cmp_list.itemChanged.connect(self.draw_compare)
         side = QWidget(); sdl = QVBoxLayout(side); sdl.setContentsMargins(0, 0, 0, 0)
@@ -1109,6 +1309,20 @@ class ResultPage(QWidget):
         except Exception as e:
             chk = [("error", str(e))]
         self._fill(self.check_table, chk)
+        try:
+            import bfdesign
+            drows = bfdesign.checks(res)
+        except Exception as e:
+            drows = [("error", str(e), "", "", "warning", "")]
+        self.design_table.setRowCount(len(drows))
+        colours = {"ok": "#2E7D32", "caution": "#B26A00", "warning": "#C62828", "info": None}
+        words = {"ok": "● ok", "caution": "● caution", "warning": "● check", "info": ""}
+        for i, (grp, item, val, ref, st, src) in enumerate(drows):
+            for j, txt in enumerate([grp, item, val, ref, words.get(st, st)]):
+                it = QTableWidgetItem(str(txt))
+                if src: it.setToolTip(str(src))
+                if j == 4 and colours.get(st): it.setForeground(QBrush(QColor(colours[st])))
+                self.design_table.setItem(i, j, it)
         rt = bf2d.ring_table(res) if is2d else []
         cols = list(rt[0].keys()) if rt else ["1-D run: no rings"]
         self.ring_table.setColumnCount(len(cols)); self.ring_table.setRowCount(len(rt)); self.ring_table.setHorizontalHeaderLabels(cols)
@@ -1129,6 +1343,7 @@ class ResultPage(QWidget):
         if name == "2-D": return "2d", plot_2d_or_note, self.plot2d
         if name == "Balances": return "balance", bp.plot_balance, self.bal_plot
         if name.startswith("Hearth"): return "rist", lambda fig, res: __import__("bfrist").plot_rist(fig, res), self.rist_plot
+        if name == "Design check": return "design", bp.plot_design, self.design_plot
         if name == "Compare": return "compare", lambda fig, res: bp.plot_compare(fig, self.compare_runs()), self.cmp_plot
         return None
 
@@ -1527,9 +1742,18 @@ def selftest():
         rh = bh.solve_1d_with_hearth(Ph, max_iter=40, max_outer=2, verbose=False)
         w.run_case = copy.deepcopy(w.case); w.run_finished(rh); app.processEvents()
         out.append(f"1-D + hearth: hot metal {rh['hearth']['T_hm']:.0f} K")
+        # v6: PCI, burden mix, charging program (preview and 2-D with the charging profile), design check
+        w.setup.tabs.setCurrentIndex(3); w.setup.charging.refresh(); w.setup.charging.add_material("Pellets"); app.processEvents()
+        w.case["inputs"]["W_pci"] = 8000.0; w.case["inputs"]["burden_mix"]["on"] = False
+        rp = bh.solve_1d_with_hearth(bc.params_from_case(w.case), max_iter=40, max_outer=2, verbose=False)
+        out.append(f"PCI 8 t/hr: RAFT {rp['rw']['Tt']:.0f} K, hot metal {rp['hearth']['T_hm']:.0f} K")
+        w.case["inputs"]["W_pci"] = 0.0
+        w.setup.charging.use_for_2d(); app.processEvents()
         w.dim_box.setCurrentIndex(1); app.processEvents()
         P2 = bc.params_from_case(w.case)
         r2 = bf2d.solve_2d(P2, n=2, max_split=2, max_iter=40, verbose=False)
+        import bfdesign
+        out.append(f"design check rows: {len(bfdesign.checks(r2))}, charging profile used: {r2.get('charging') is not None}")
         w.run_case = copy.deepcopy(w.case); w.run_finished(r2); app.processEvents()
         for i in range(w.result.tabs.count()):
             w.result.tabs.setCurrentIndex(i); app.processEvents()
