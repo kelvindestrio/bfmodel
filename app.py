@@ -169,7 +169,7 @@ def card(widget_or_layout, title=None):
 class PlotPanel(QWidget):
     """A matplotlib figure with the zoom / pan / save toolbar."""
 
-    def __init__(self, figsize=(12, 5.5), toolbar=True, min_px_per_inch=88):
+    def __init__(self, figsize=(12, 5.5), toolbar=True, min_px_per_inch=88, panels=True):
         super().__init__()
         self.fig = Figure(figsize=figsize, layout=None)
         self.canvas = FigureCanvas(self.fig)
@@ -177,6 +177,17 @@ class PlotPanel(QWidget):
         # never squeeze the figure below its design size (text would overlap); scroll instead
         self.canvas.setMinimumSize(int(figsize[0] * min_px_per_inch), int(figsize[1] * min_px_per_inch))
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        # v8.2: a sheet with several plots is shown one plot at a time (drop-down + previous / next), or all together
+        self._fn = self._res = None; self._pick = 0; self._names = []; self.use_panels = panels
+        self.prow = QWidget(); pr = QHBoxLayout(self.prow); pr.setContentsMargins(0, 2, 0, 2)
+        pr.addWidget(QLabel("Plot"))
+        self.pbox = QComboBox(); self.pbox.setMinimumWidth(340); self.pbox.currentIndexChanged.connect(self._picked)
+        self.pprev = QToolButton(); self.pprev.setText("◀"); self.pprev.setToolTip("previous plot")
+        self.pnext = QToolButton(); self.pnext.setText("▶"); self.pnext.setToolTip("next plot")
+        self.pprev.clicked.connect(lambda: self._step(-1)); self.pnext.clicked.connect(lambda: self._step(1))
+        self.pcount = QLabel(""); self.pcount.setObjectName("hint")
+        for wdg in (self.pbox, self.pprev, self.pnext, self.pcount): pr.addWidget(wdg)
+        pr.addStretch(1); lay.addWidget(self.prow); self.prow.setVisible(False)
         if toolbar:
             lay.addWidget(NavToolbar(self.canvas, self))
         sa = QScrollArea(); sa.setWidgetResizable(True); sa.setFrameShape(QFrame.NoFrame); sa.setWidget(self.canvas)
@@ -184,6 +195,41 @@ class PlotPanel(QWidget):
 
     def draw(self):
         self.canvas.draw_idle()
+
+    ALL = "All plots together"
+
+    def show(self, fn, res):
+        """Draw fn(fig, res); if the sheet has several plots, keep only the chosen one (v8.2)."""
+        self._fn, self._res = fn, res; self.render()
+
+    def render(self):
+        if self._fn is None: return
+        self._fn(self.fig, self._res)
+        ps = bp.panels(self.fig) if self.use_panels else []
+        names = [f"{i + 1}. {p['name']}" for i, p in enumerate(ps)]
+        multi = len(ps) >= 2
+        if names != self._names:
+            self._names = names
+            self.pbox.blockSignals(True); self.pbox.clear()
+            if multi: self.pbox.addItems(names + [self.ALL])
+            self.pbox.blockSignals(False)
+        if multi:
+            self._pick = min(self._pick, len(ps))
+            self.pbox.blockSignals(True); self.pbox.setCurrentIndex(self._pick); self.pbox.blockSignals(False)
+            if self._pick < len(ps):
+                bp.isolate(self.fig, self._pick)
+                self.pcount.setText(f"plot {self._pick + 1} of {len(ps)}")
+            else:
+                self.pcount.setText(f"all {len(ps)} plots")
+        self.prow.setVisible(multi); self.draw()
+
+    def _picked(self, i):
+        if i < 0: return
+        self._pick = i; self.render()
+
+    def _step(self, d):
+        n = self.pbox.count()
+        if n: self.pbox.setCurrentIndex((self.pbox.currentIndex() + d) % n)
 
 
 def restyle(widget, name):
@@ -1234,8 +1280,8 @@ class PlotSwitcher(QWidget):
         if extra is not None: row.addWidget(extra)
         row.addStretch(1); lay.addLayout(row)
         self.stack = QStackedWidget(); self.panels = []
-        for _, _, size in items:
-            p = PlotPanel(figsize=size); self.panels.append(p); self.stack.addWidget(p)
+        for name, _, size in items:
+            p = PlotPanel(figsize=size, panels=not name.startswith("All ")); self.panels.append(p); self.stack.addWidget(p)
         lay.addWidget(self.stack, 1)
         self.map = list(range(len(items)))
         self.box.currentIndexChanged.connect(lambda i: self.stack.setCurrentIndex(self.map[i]) if 0 <= i < len(self.map) else None)
@@ -1514,8 +1560,9 @@ class ResultPage(QWidget):
         key, fn, p = t
         if key not in self.drawn:
             try:
-                fn(p.fig, run[2])
+                p.show(fn, run[2]); self.drawn.add(key); return
             except Exception as e:
+                p._fn = None
                 p.fig.clear(); p.fig.text(0.5, 0.5, f"This plot is not available for this run:\n{e}", ha="center", va="center")
             p.draw(); self.drawn.add(key)
 
@@ -1967,6 +2014,10 @@ def selftest():
             if w.result.tabs.tabText(i) == "2-D":
                 for k in range(w.result.sw2d.box.count()):
                     w.result.sw2d.box.setCurrentIndex(k); app.processEvents()
+                    pp = w.result.sw2d.current()[2]; n_p = pp.pbox.count()
+                    for _ in range(n_p): pp._step(1); app.processEvents()               # v8.2: every plot one by one
+                    pp.pbox.setCurrentIndex(n_p - 1); app.processEvents()               # and all together
+                    out.append(f"2-D sheet {k + 1}: {n_p - 1} plots, one at a time OK")
         out.append(f"2-D grid Yagi (3 columns, 3 sweeps): top gas {r8['T'][0]:.0f} K, pressure drop {r8['grid']['dp']:.0f} kgf/m²")
         w.dim_box.setCurrentIndex(2); app.processEvents(); w.dim_box.setCurrentIndex(0); app.processEvents()
         # v7: the simple view (quick setup, fewer tabs and plots), 1-D and 2-D results

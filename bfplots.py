@@ -941,3 +941,66 @@ def plot_design(fig, res):
                       "Burden distribution of this case's charging program" + ("" if res.get("charging") else " (not used: 1-D run)"))
     else:
         fig.clear(); fig.text(0.5, 0.5, "No charging program", ha="center")
+
+
+# ----------------------------------------------------------------------------- v8.2: one plot at a time
+def _is_cbar(ax):
+    return getattr(ax, "_colorbar", None) is not None or ax.get_label() == "<colorbar>"
+
+
+def panels(fig):
+    """The plots of a figure as groups of axes (a plot with its twin axes), in drawing order, with a name for each.
+    Colour bars belong to the plot whose image they show."""
+    groups = []
+    for ax in fig.axes:
+        if _is_cbar(ax) or not ax.get_visible() or not ax.axison:
+            continue
+        pos = tuple(np.round(ax.get_position().bounds, 4))
+        for g in groups:
+            if g["pos"] == pos:
+                g["axes"].append(ax); break
+        else:
+            groups.append(dict(pos=pos, axes=[ax]))
+    out = []
+    for i, g in enumerate(groups):
+        leg = [t.get_text() for a in g["axes"] if a.get_legend() for t in a.get_legend().get_texts()]
+        name = next((a.get_title() for a in g["axes"] if a.get_title()), "") or \
+            (", ".join(leg[:4]) if leg else "") or next((a.get_xlabel() for a in g["axes"] if a.get_xlabel()), "") or \
+            ("furnace drawing" if i == 0 else f"plot {i + 1}")
+        out.append(dict(name=" ".join(name.split()), axes=g["axes"]))
+    return out
+
+
+def isolate(fig, k):
+    """Keep only plot k of a figure (with its colour bar), enlarged to fill the figure. Returns False if there is
+    nothing to do (one plot only)."""
+    ps = panels(fig)
+    if len(ps) < 2 or not (0 <= k < len(ps)):
+        return False
+    keep = ps[k]["axes"]
+    ylab = next((a.get_ylabel() for p in ps for a in p["axes"][:1] if a.get_ylabel()), "")
+    xlab = next((a.get_xlabel() for p in ps for a in p["axes"][:1] if a.get_xlabel()), "")
+    cbars = {}
+    for a in keep:
+        for coll in list(a.collections) + list(a.images):
+            cb = getattr(coll, "colorbar", None)
+            if cb is not None:
+                cbars[id(cb.ax)] = cb.ax
+    for ax in list(fig.axes):
+        if ax in keep or id(ax) in cbars:
+            continue
+        fig.delaxes(ax)
+    right = 0.86 if cbars else 0.94
+    for a in keep:
+        a.set_position([0.08, 0.09, right - 0.08, 0.76]); a.set_anchor("C")
+        a.tick_params(labelleft=True, labelbottom=True)
+        if not a.get_ylabel() and a is keep[0] and ylab: a.set_ylabel(ylab)
+        if not a.get_xlabel() and a is keep[0] and xlab: a.set_xlabel(xlab)
+        a.title.set_fontsize(12)
+    if cbars:
+        keep[0].apply_aspect(); b = keep[0].get_position()                     # where the plot really is (equal aspect)
+        for c in cbars.values():
+            c.set_position([min(b.x1 + 0.015, 0.95), b.y0 + 0.08 * b.height, 0.016, 0.84 * b.height])
+    for t in list(fig.texts):                                   # a figure note that pointed at other plots
+        if t.get_position()[1] < 0.05: t.set_visible(False)
+    return True

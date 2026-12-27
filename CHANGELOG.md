@@ -3,6 +3,14 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.2 (2026-12-28) — one plot at a time
+- Every result sheet with several plots now has a **"Plot" drop-down** above it, with ◀ / ▶ buttons: the plots are
+  shown one by one, enlarged (with their colour bar), so you read one plot at a time. The last entry,
+  "All plots together", shows the whole sheet as before.
+- Works on every result tab: Overview, Inside the furnace (all its sheets), 2-D (both sheets: temperatures and the Yagi
+  gas flow), Design check, Compare. "All profiles in one" stays a single sheet. "Save this plot as PNG" saves the plot
+  that is shown.
+
 ## 8.1 (2026-12-28) — 2-D grid model after Yagi, Takeda & Omori (1982)
 - **New model choice in the top bar: "2-D grid, Yagi 1982"** next to "1-D" and "2-D rings". The kinetics
   (1967 / 1970a / 1970b) are chosen as before and work in all three.
