@@ -197,6 +197,8 @@ def _base_parameters(furnace="A"):
              oc_profile="uniform",    # 2-D: ore/coke along the radius: uniform, centre coke, wall coke
              heat_method="coupled",   # hot metal heat balance: "coupled" (v5: hearth pool coupled to the bosh gas, default),
                                       # "paper" (v4 hearth pool) or "rist" (v4 Rist lower zone)
+             wall_loss_solid=0.0,     # v6.3: share of the wall heat loss taken from the burden (0 = paper: all from the gas)
+             rxn_heat_gas=0.0,        # v6.3: share of the ore-reduction and shift heat given to the gas (0 = paper: all to the solid)
              kinetics="paper",        # solution loss k2: "paper" (as the model chosen) or "high_E" (v5 option, starts later)
              eta_Si=HEARTH_V5["eta_Si"], eta_Mn=HEARTH_V5["eta_Mn"], phi_rw=HEARTH_V5["phi_rw"],   # hearth constants (coupled)
              T_R=1273.0,              # K Rist: temperature of the thermal reserve zone (top of the lower zone)
@@ -752,7 +754,15 @@ def balance_equations(z, s, melted, ctx, P, extra=False, gas_only=False):
     q4 = -dHi * Ri - DH2 * R2 - DH4 * R4 - DH5[reduction_stage(fs)] * R5 - DH6 * R6 - DH7 * R7 - DH8 * R8
     q5 = (16 + 12 * xi) * Ri + 12 * R2 + 44 * R4 + 16 * R5 + 12 * R6 + 56 * R8
     Cs, dCs = (1.0, 0.0) if gas_only else solid_specific_heat(t, P, (fs, fl, fc, melted))
-    dT = (A * (22.4 * C * q2 * T + q3) + np.pi * diameter(z, P["geo"]) * ctx["U"] * (T - P["Twe"])) \
+    fg = P.get("rxn_heat_gas", 0.0)                                                # v6.3 option: heat released at the ore surface
+    q4_all = q4
+    q4_surf = (0.0 if melted else -dHi * Ri) - DH5[reduction_stage(fs)] * R5 - DH7 * R7  # ore reduction by CO, H2 and the shift
+    q4g = fg * q4_surf                  # coke reactions (solution loss, Si, Mn, melt-in) stay with the solid, as in the paper
+    q4 = q4 - q4g
+    fw = P.get("wall_loss_solid", 0.0)
+    qw = np.pi * diameter(z, P["geo"]) * ctx["U"] * (T - P["Twe"])                 # wall loss per metre (paper: from the gas)
+    q4 = q4 - fw * qw / A                                                            # v6.3: part taken from the burden
+    dT = (A * (22.4 * C * q2 * T + q3 - q4g) + (1.0 - fw) * qw) \
          / (a["rho_N"] * F * (C + T * dCdT))                                                       # Eq. 66 (1970b 17)
     t_slope = t - 273.15 if P.get("cs_model") == "components" else t      # 1970a: C_s(t) is a mean value from 0 C, t in C
     dt = A * (q3 + Cs * t * q5 + q4) / (rhob * P["Fs"] * (Cs + t_slope * dCs))                     # Eq. 67 (18)
@@ -768,7 +778,7 @@ def balance_equations(z, s, melted, ctx, P, extra=False, gas_only=False):
     dfc = A * (xi * Ri + R2 + R6 + 2 * R8) / (P["Fs"] * P["Cc0"])                                  # 1970b Eq. 21
     dfsi = A * R8 / P["n_SiO2"]                                                                    # silica reduced in the slag
     out = [dT, dt, dfs, dfl, dx, dy, drhob, dP, dw, dfc, dfsi]
-    return (out, dict(r, **a, hp=hp, q3=q3, q4=q4, Re=Re, Jk=Jk, Cs=Cs)) if extra else out
+    return (out, dict(r, **a, hp=hp, q3=q3, q4=q4_all, q4g=q4g, Re=Re, Jk=Jk, Cs=Cs)) if extra else out
 
 def _f(Z, arr):
     """Fast linear interpolation on the uniform grid Z (same result as np.interp, without the per-call overhead)."""
@@ -908,7 +918,7 @@ def solve_furnace(P, init=None, n_grid=201, relax=1.0, drift_tol=0.3, window=30,
 
 def add_profiles(P, res):
     """After solving: rates, gas flow, H2, H2O, h_p ... at every height (for plots and checks)."""
-    keys = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "F", "w", "v", "rho_N", "hp", "G", "rho", "q4", "Re", "Cs"]
+    keys = ["R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "F", "w", "v", "rho_N", "hp", "G", "rho", "q4", "q4g", "Re", "Cs"]
     out = {k: [] for k in keys}
     for i, z in enumerate(res["Z"]):
         _, ex = balance_equations(z, [res[k][i] for k in STATE], z >= res["z_melt"], res["ctx"], P, extra=True)
@@ -969,9 +979,11 @@ def conservation_checks(res):
     D = np.array([diameter(z, P["geo"]) for z in Z])
     wall = np.trapezoid(np.pi * D * res["ctx"]["U"] * (res["T"] - P["Twe"]), Z)
     react = integrate(res, res["q4"])
+    react_g = integrate(res, res["q4g"]) if "q4g" in res else 0.0
     melt = P["L_fusion"] * res["melted_fraction"]
-    gas_side = Hg[-1] - Hg[0] - wall
-    solid_side = Hs[-1] - Hs[0] - react + melt
+    fw = P.get("wall_loss_solid", 0.0)              # v6.3: part of the wall loss taken from the burden
+    gas_side = Hg[-1] - Hg[0] - (1.0 - fw) * wall + react_g      # v6.3: part of the reaction heat released into the gas
+    solid_side = Hs[-1] - Hs[0] - (react - react_g) + melt + fw * wall
     return {"C in top gas (kmol/hr)": C_top, "C at tuyere + C added by R2,R3,R4,R6,R8": C_bottom + C_added,
             "carbon error, zone (%)": 100 * (C_top - C_bottom - C_added) / C_top,
             "C in top gas from overall balance 4.1": res["mb"]["C_gas"],

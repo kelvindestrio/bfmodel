@@ -1,4 +1,4 @@
-# Blast Furnace Model 6.2 (desktop program)
+# Blast Furnace Model 7.0 (desktop program, final version)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -48,7 +48,13 @@ or the `wheels` folder made by `make_offline_pack.bat`, or downloads the librari
 
 ## 2. Using the program
 
-**Left panel**: Setup · Progress · Result, then the four main choices and the **Run** button.
+**Simple view (default in 7.0).** Setup is one page, **Quick setup**: pick **B.F. (A)** or **B.F. (D)**, change the
+charge (ore, coke, oil, coal) and the blast if you like, choose **1-D / 2-D** and **Analyse / Estimate** on the
+left, press **Run**. The result shows the key numbers, the main profiles and a one-line design check, in four tabs.
+Tick **Expert view** (top right) to see every input and result described below.
+
+**Left panel**: Setup · Progress · Result, then the main choices and the **Run** button (Chemistry and Solution
+loss only in the Expert view).
 
 | Choice | Options |
 |---|---|

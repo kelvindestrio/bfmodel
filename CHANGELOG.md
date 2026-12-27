@@ -3,6 +3,21 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 7.0 (2026-12-27) — final version
+The final, simple version of the program. The model and its results are the same as 6.2 (B.F. A: 145.9 t/hr,
+hot metal 1722 K, 0.57 % Si).
+
+- **Simple view (new default).** One Setup page, "Quick setup": pick B.F. (A) or (D), change the charge (ore, coke,
+  oil, coal) and the blast (volume, temperature, humidity, O₂), choose 1-D or 2-D and the mode, press Run. The result
+  shows seven key numbers, the main profiles, a one-line design check, and only four tabs (Overview, Inside the
+  furnace, 2-D, Design check) with the three most useful plots.
+- **Expert view** (check box, top right; remembered): every tab of 6.2 — shape, burden, charging, tuyeres and PCI,
+  model and solver, balances, hearth and Rist, compare.
+- **Two optional heat settings** (Expert view → Advanced → Model settings, both 0 % = paper by default):
+  "Ore-reduction heat given to the gas" and "Wall heat loss taken from the burden". In the paper all reaction heat
+  goes to the solid and the wall cools only the gas, so in the thermal reserve zone (4–7 m in B.F. A) the solid is up
+  to 7 K hotter than the gas. With 100 % / 50 % this drops to about 3 K; the other results change by < 2 K.
+
 ## 6.2 (2026-12-27)
 - **Smooth wall heat loss in 2-D.** The wall loss per m² now fades exponentially with the distance from the wall
   (decay length = "Wall heat loss fades over", 1 m at the belly), instead of being spread evenly over a 1 m layer.

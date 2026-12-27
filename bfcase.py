@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "6.2"
+APP_VERSION = "7.0"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -56,6 +56,17 @@ OPERATION_FIELDS = {
         ("pci.H2O", "Coal moisture", "%", 100, 2, 0, 15, 0.1, ""),
         ("dH_pci", "Decomposition heat", "kJ/kg", 1, 0, 0, 3000, 50, "Heat to break the coal into C, H₂, O, N. Typical about 1000 kJ/kg; it varies with the coal [ASSUMED]."),
     ],
+}
+
+# v7: the few inputs of the simple view (everything else is in the expert view)
+SIMPLE_FIELDS = {
+    "Charge": [
+        ("W_ore", "Ore + sinter", "t/hr", 1e-3, 1, 0, 2000, 1, "Ore-bearing charge. In Estimate mode it is a result (only the start of the search)."),
+        ("W_coke", "Coke", "t/hr", 1e-3, 2, 0, 600, 0.5, "Coke charge. In Estimate mode it is a result (only the start of the search)."),
+        ("W_oil", "Oil through the tuyeres", "t/hr", 1e-3, 2, 0, 100, 0.5, "Heavy oil injected at the tuyeres (as in the papers)."),
+        ("W_pci", "Coal through the tuyeres (PCI)", "t/hr", 1e-3, 1, 0, 120, 0.5, "Pulverised coal (0 in the papers)."),
+    ],
+    "Blast": [f for f in OPERATION_FIELDS["Blast"]],
 }
 
 HEARTH_FIELDS = {
@@ -155,6 +166,11 @@ MODEL_FIELDS = {
         ("hp_factor", "Heat transfer factor (× h_p)", "–", 1, 2, 0.1, 5, 0.1, "Multiplies the gas–solid heat transfer coefficient of Eq. 81."),
         ("eta_tuyere", "η at the tuyere (Eq. 92)", "–", 1, 2, 0, 0.9, 0.05, "Share of gas that passes through the cooler coke core. Assumed 0.2."),
         ("k1_A", "CO reduction k₁ = A·exp(−3460/t), A", "m/hr", 1, 1, 50, 2000, 1, "1967 Eq. 13: 347. 1970b Eq. 32: 577.6."),
+        ("rxn_heat_gas", "Ore-reduction heat given to the gas", "%", 100, 0, 0, 100, 10,
+         "0 % = paper (Muchi 1967 Eq. 67): all reaction heat goes to the solid, so in the reserve zone the solid can be a few K "
+         "hotter than the gas. Shares the heat of R1, R5 and the shift R7 with the gas. Coke reactions always stay with the solid."),
+        ("wall_loss_solid", "Wall heat loss taken from the burden", "%", 100, 0, 0, 100, 10,
+         "0 % = paper: the wall cools only the gas. In a real furnace the wall also cools the burden next to it."),
     ],
     "1970 additions (models 1970a and 1970b)": [
         ("eta_H2", "H₂ utilisation at the top η_H₂ (overall balance)", "–", 1, 2, 0, 0.8, 0.01,
@@ -303,7 +319,7 @@ def full_library():
 def get_value(inputs, key):
     if "." in key:
         a, b = key.split(".", 1); return inputs[a].get(b, 0.0)
-    return inputs[key]
+    return inputs.get(key, 0.0)
 
 
 def set_value(inputs, key, value):

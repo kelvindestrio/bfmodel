@@ -145,6 +145,12 @@ def spin_for(field, on_change):
     return s
 
 
+def set_tab_visible(tabs, i, on):
+    """QTabWidget.setTabVisible (Qt ≥ 5.15), with a fallback that only disables the tab."""
+    if hasattr(tabs, "setTabVisible"): tabs.setTabVisible(i, on)
+    else: tabs.setTabEnabled(i, on)
+
+
 def section_label(text):
     lab = QLabel(text); f = lab.font(); f.setBold(True); f.setPointSizeF(f.pointSizeF() + 1); lab.setFont(f)
     return lab
@@ -657,6 +663,72 @@ class OverviewTab(QWidget):
         bp.plot_schematic(self.plot.fig, P, run, self.main.case.get("dim", "1D")); self.plot.draw()
 
 
+class QuickTab(QWidget):
+    """v7 simple view: pick a furnace, change the few inputs that matter, press Run."""
+    def __init__(self, main):
+        super().__init__()
+        self.main = main; self.spins = []
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0); ll.setSpacing(10)
+        fb = QGroupBox("1  Furnace"); fl = QVBoxLayout(fb); row = QHBoxLayout()
+        self.fbtn = {}
+        for f, text in [("A", "B.F. (A)"), ("D", "B.F. (D)")]:
+            b = QPushButton(text); b.setCheckable(True); b.setObjectName("secondary"); b.clicked.connect(lambda _, k=f: self.pick(k))
+            row.addWidget(b); self.fbtn[f] = b
+        row.addStretch(1); fl.addLayout(row)
+        h = QLabel("Plant data of Muchi (1967). Shape, burden analysis and all other settings come with the furnace.")
+        h.setObjectName("hint"); h.setWordWrap(True); fl.addWidget(h); ll.addWidget(fb)
+        self.boxes = {}
+        for i, (title, fields) in enumerate(bc.SIMPLE_FIELDS.items()):
+            box = QGroupBox(f"{i + 2}  {title}"); form = QFormLayout(box); form.setLabelAlignment(Qt.AlignLeft)
+            for f in fields:
+                sp = spin_for(f, self.changed); self.spins.append(sp); lab = QLabel(f[1]); lab.setToolTip(f[8]); form.addRow(lab, sp)
+            self.boxes[title] = (box, form); ll.addWidget(box)
+        self.est_note = QLabel("Estimate mode: the model finds the ore and coke rates, so they are not inputs here.")
+        self.est_note.setObjectName("hint"); self.est_note.setWordWrap(True)
+        self.boxes["Charge"][1].addRow(self.est_note)
+        self.ring_box = QGroupBox("2-D rings"); rf = QFormLayout(self.ring_box)
+        rf_field = bc.DIST_FIELDS["Burden distribution along the radius (2-D only)"][0]
+        sp = spin_for(rf_field, self.changed); self.spins.append(sp); rf.addRow(QLabel(rf_field[1]), sp)
+        rh = QLabel("8 rings take about 4 min, 32 rings about 30 min."); rh.setObjectName("hint"); rf.addRow(rh)
+        ll.addWidget(self.ring_box); ll.addStretch(1)
+        self.plot = PlotPanel(figsize=(3.4, 5.2), toolbar=False); self.ax = self.plot.fig.add_subplot(111)
+        self.plot.setMinimumWidth(300)
+        right = QWidget(); rl = QVBoxLayout(right); rl.setContentsMargins(0, 0, 0, 0)
+        self.info = QLabel(); self.info.setWordWrap(True); rl.addWidget(card(self.plot, "Furnace shape")); rl.addWidget(self.info)
+        how = QLabel("<b>How to use</b><br>1. Pick a furnace.<br>2. Change the charge or the blast if you like.<br>"
+                     "3. Choose 1-D or 2-D and the mode on the left, then press <b>Run</b>.<br><br>"
+                     "Everything else (shape, burden analysis, charging, model and solver settings) is in the "
+                     "<b>Expert view</b> (top right).")
+        how.setWordWrap(True); how.setObjectName("hint"); rl.addWidget(how); rl.addStretch(1)
+        lay = QHBoxLayout(self); lay.addWidget(scroll(left), 5); lay.addWidget(right, 3)
+
+    def pick(self, f):
+        self.main.load_preset(f)
+
+    def changed(self, key, value):
+        if self.main.loading: return
+        bc.set_value(self.main.case["inputs"], key, value); self.main.inputs_changed()
+
+    def refresh(self):
+        inp = self.main.case["inputs"]; est = self.main.case.get("mode", "analyse") == "estimate"
+        for sp in self.spins:
+            sp.blockSignals(True); setv(sp, bc.get_value(inp, sp.field[0]) * sp.field[3]); sp.blockSignals(False)
+            if sp.field[0] in ("W_ore", "W_coke"): sp.setEnabled(not est)
+        self.est_note.setVisible(est)
+        self.ring_box.setVisible(self.main.case.get("dim", "1D") == "2D")
+        pre = self.main.case.get("preset", "A")
+        for f, b in self.fbtn.items(): b.setChecked(f == pre)
+        try:
+            sn = bc.shape_numbers(self.main.case["geometry"])
+            bp.draw_shape(self.ax, sn["geo"]); self.plot.fig.tight_layout(); self.plot.draw()
+            self.info.setText(f"Height stock line → tuyeres {sn['H']:.1f} m · working volume {sn['volume']:.0f} m³")
+        except Exception:
+            pass
+
+    def update_preview(self):
+        self.refresh()
+
+
 def field_box(title, fields, on_change, spins, intro=None):
     """A group box with one spin box per field spec (added to the list spins)."""
     box = QGroupBox(title); form = QFormLayout(box)
@@ -933,19 +1005,27 @@ class SetupPage(QWidget):
                                  "pressure, tuyeres and pulverised coal. The raceway gas, flame temperature, tuyere velocity "
                                  "and raceway depth are calculated from these.")
         self.parameter = ParameterTab(main); self.model = ModelSolverTab(main); self.charging = ChargingTab(main)
+        self.quick = QuickTab(main)
         adv = QWidget(); al = QVBoxLayout(adv); al.setContentsMargins(0, 0, 0, 0)
         note = QLabel("You normally do not need to change anything here: the presets set it. Bed and particle data, model "
                       "switches, the heat balance method and the solver.")
         note.setObjectName("hint"); note.setWordWrap(True); al.addWidget(note)
         sub = QTabWidget(); sub.addTab(self.model, "Model && solver"); sub.addTab(self.parameter, "Bed && particles"); al.addWidget(sub, 1)
-        for w, name in [(self.overview, "Overview"), (self.furnace, "Furnace"), (self.burden, "Burden"),
+        for w, name in [(self.quick, "Quick setup"), (self.overview, "Overview"), (self.furnace, "Furnace"), (self.burden, "Burden"),
                         (self.charging, "Charging && mix"), (self.operation, "Tuyeres && PCI"), (adv, "Advanced")]:
             self.tabs.addTab(w, name)
-        self.tabs.currentChanged.connect(lambda i: self.overview.refresh() if i == 0 else None)
+        self.tabs.currentChanged.connect(lambda i: self.overview.refresh() if self.tabs.widget(i) is self.overview else None)
+
+    def set_simple(self, on):
+        """v7: the simple view shows only Quick setup; the expert view shows every tab."""
+        for i in range(self.tabs.count()):
+            set_tab_visible(self.tabs, i, (not on) or self.tabs.widget(i) is self.quick)
+        if on: self.tabs.setCurrentWidget(self.quick)
+        self.tabs.tabBar().setVisible(not on)
         lay = QVBoxLayout(self); lay.setContentsMargins(16, 10, 16, 10); lay.addWidget(self.tabs)
 
     def refresh(self):
-        for t in (self.furnace, self.burden, self.charging, self.operation, self.parameter, self.model, self.overview): t.refresh()
+        for t in (self.furnace, self.burden, self.charging, self.operation, self.parameter, self.model, self.quick, self.overview): t.refresh()
 
 
 # ============================================================================= PROGRESS
@@ -1075,10 +1155,16 @@ HEADLINE = [("Pig iron rate", "t/hr"), ("Hot metal T", ""), ("Hot metal C / Si /
             ("CO utilisation", ""), ("Carbon ratio", ""), ("Ore / coke rate", ""), ("Pressure drop", ""), ("Melting starts", "")]
 
 
-def headline_kpis(k):
+SIMPLE_HEADLINE = [("Pig iron rate", ""), ("Hot metal T", ""), ("Hot metal C / Si / Mn", ""), ("Top gas temperature", ""),
+                   ("CO utilisation", ""), ("Carbon ratio", ""), ("Ore / coke rate", "")]
+SIMPLE_PLOTS = ("Temperatures, reduction and gas", "Furnace and streams", "Furnace maps")
+SIMPLE_TABS = ("Overview", "Inside the furnace", "2-D", "Design check")
+
+
+def headline_kpis(k, headline=None):
     """The few numbers shown as cards on the Overview (picked from the full KPI list by their title)."""
     out = []
-    for key, _ in HEADLINE:
+    for key, _ in (headline or HEADLINE):
         for title, value in k:
             if title.startswith(key):
                 out.append((title.split(" (")[0], value)); break
@@ -1111,10 +1197,19 @@ class PlotSwitcher(QWidget):
         for _, _, size in items:
             p = PlotPanel(figsize=size); self.panels.append(p); self.stack.addWidget(p)
         lay.addWidget(self.stack, 1)
-        self.box.currentIndexChanged.connect(self.stack.setCurrentIndex)
+        self.map = list(range(len(items)))
+        self.box.currentIndexChanged.connect(lambda i: self.stack.setCurrentIndex(self.map[i]) if 0 <= i < len(self.map) else None)
+
+    def set_filter(self, names=None):
+        """v7: show only these plots in the drop-down (None = all)."""
+        keep = [i for i, (n, _, _) in enumerate(self.items) if names is None or n in names]
+        if keep == self.map: return
+        self.box.blockSignals(True); self.box.clear(); self.map = keep
+        self.box.addItems([self.items[i][0] for i in keep]); self.box.blockSignals(False)
+        self.box.setCurrentIndex(0); self.stack.setCurrentIndex(self.map[0])
 
     def current(self):
-        i = self.box.currentIndex(); return self.items[i][0], self.items[i][1], self.panels[i]
+        i = self.map[max(self.box.currentIndex(), 0)]; return self.items[i][0], self.items[i][1], self.panels[i]
 
 
 class ResultPage(QWidget):
@@ -1139,6 +1234,8 @@ class ResultPage(QWidget):
         for i in range(len(HEADLINE)):
             c = KpiCard(); self.cards.append(c); grid.addWidget(c, i // 5, i % 5)
         ol.addLayout(grid)
+        self.design_line = QLabel(""); self.design_line.setWordWrap(True); self.design_line.setTextFormat(Qt.RichText)
+        ol.addWidget(self.design_line)
         split = QSplitter(Qt.Horizontal)
         self.summary_plot = PlotPanel(figsize=(10, 4.6)); split.addWidget(self.summary_plot)
         self.kpi_table = QTableWidget(0, 2); self.kpi_table.setHorizontalHeaderLabels(["All results", ""])
@@ -1218,7 +1315,21 @@ class ResultPage(QWidget):
         cl.addWidget(side); cl.addWidget(right, 1)
         self.tabs.addTab(cmpw, "Compare")
         self.tabs.currentChanged.connect(lambda _: self.draw_current())
-        self.drawn = set()
+        self.drawn = set(); self.simple = False; self.is2d = False
+
+    # ---------- v7: simple / expert view
+    def set_simple(self, on):
+        self.simple = bool(on)
+        self.inside.set_filter(SIMPLE_PLOTS if self.simple else None)
+        self.kpi_table.setVisible(not self.simple)
+        self.apply_tabs()
+        if self.current() is not None: self.show_run()
+
+    def apply_tabs(self):
+        for i in range(self.tabs.count()):
+            name = self.tabs.tabText(i)
+            vis = (name in SIMPLE_TABS or not self.simple) and (name != "2-D" or self.is2d)
+            set_tab_visible(self.tabs, i, vis)
 
     # ---------- measured burden data
     def load_measured(self):
@@ -1287,11 +1398,11 @@ class ResultPage(QWidget):
         label, case, res = run
         is2d = res.get("dim") == "2D"
         k = bf2d.kpis(res) if is2d else bc.kpis(res)
-        for c, (t, v) in zip(self.cards, headline_kpis(k) + [("", "")] * len(self.cards)):
+        for c, (t, v) in zip(self.cards, headline_kpis(k, SIMPLE_HEADLINE if self.simple else None) + [("", "")] * len(self.cards)):
             c.set(t, v)
         self._fill(self.kpi_table, k)
         bp.plot_summary(self.summary_plot.fig, res); self.summary_plot.draw()
-        self.tabs.setTabVisible(2, is2d) if hasattr(self.tabs, "setTabVisible") else None
+        self.is2d = is2d; self.apply_tabs()
         rows = bh.hearth_table(res["hearth"]) if res.get("hearth") else [("Hearth model", "off (pig iron inputs used)")]
         self._fill(self.hearth_table, rows)
         try:
@@ -1314,6 +1425,12 @@ class ResultPage(QWidget):
             drows = bfdesign.checks(res)
         except Exception as e:
             drows = [("error", str(e), "", "", "warning", "")]
+        n_ok = sum(1 for r in drows if r[4] == "ok"); bad = [r for r in drows if r[4] in ("caution", "warning")]
+        line = f"<b>Design check:</b> <span style='color:#2E7D32'>● {n_ok} ok</span>"
+        if bad:
+            line += f" · <span style='color:#B26A00'>● {len(bad)} to look at</span> ({', '.join(r[1] for r in bad)})"
+        self.design_line.setText(line + " — details on the Design check tab.")
+        if self.simple: drows = [r for r in drows if r[4] != "info"]
         self.design_table.setRowCount(len(drows))
         colours = {"ok": "#2E7D32", "caution": "#B26A00", "warning": "#C62828", "info": None}
         words = {"ok": "● ok", "caution": "● caution", "warning": "● check", "info": ""}
@@ -1427,15 +1544,20 @@ class MainWindow(QMainWindow):
         bar = QFrame(); bar.setObjectName("topbar"); bl = QHBoxLayout(bar); bl.setContentsMargins(14, 7, 14, 7); bl.setSpacing(8)
         t = QLabel(APP_NAME); t.setObjectName("title"); bl.addWidget(t)
         sub = QLabel(f"v{bc.APP_VERSION} · Muchi (1967) · Yagi & Muchi (1970)"); sub.setObjectName("subtitle"); bl.addWidget(sub); bl.addStretch(1)
-        bl.addWidget(QLabel("Case")); self.name = QLineEdit(); self.name.setFixedWidth(240)
+        self.case_lab = QLabel("Case"); bl.addWidget(self.case_lab); self.name = QLineEdit(); self.name.setFixedWidth(240)
         self.name.textEdited.connect(lambda s: self.case.__setitem__("name", s)); bl.addWidget(self.name)
         pre = QToolButton(); pre.setText("Preset"); pre.setPopupMode(QToolButton.InstantPopup); menu = QMenu(pre)
         menu.addAction("B.F. (A) — 1967 plant data (current mode and model)", lambda: self.load_preset("A"))
         menu.addAction("B.F. (D) — 1967 plant data (current mode and model)", lambda: self.load_preset("D"))
         menu.addAction("B.F. (A) — 1970b standard case (Estimate, 1970b, top 2.033 kgf/cm²)", self.load_standard_1970b)
-        pre.setMenu(menu); bl.addWidget(pre)
+        pre.setMenu(menu); bl.addWidget(pre); self.preset_btn = pre
         for text, fn in [("Open…", self.open_case), ("Save…", self.save_case)]:
             b = QPushButton(text); b.clicked.connect(fn); bl.addWidget(b)
+        bl.addSpacing(10)
+        self.expert_box = QCheckBox("Expert view")
+        self.expert_box.setToolTip("Off: the simple view (furnace, charge, blast; key results).\n"
+                                   "On: every input and every result (shape, burden, charging, model, solver, balances, hearth, compare).")
+        bl.addWidget(self.expert_box)
         root.addWidget(bar)
         body = QHBoxLayout(); body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0); root.addLayout(body, 1)
         # ---- left navigation
@@ -1447,7 +1569,7 @@ class MainWindow(QMainWindow):
         nl.addSpacing(14)
         rs = QVBoxLayout(); rs.setContentsMargins(12, 0, 12, 0); rs.setSpacing(3); nl.addLayout(rs)
         def head(text):
-            lab = QLabel(text); lab.setObjectName("navhead"); rs.addSpacing(6); rs.addWidget(lab)
+            lab = QLabel(text); lab.setObjectName("navhead"); rs.addSpacing(6); rs.addWidget(lab); return lab
         head("MODEL"); self.dim_box = QComboBox(); self.dim_box.addItems(list(bc.DIM_LABELS.values()))
         self.dim_box.setToolTip("1-D: one column (values change only with height).\n2-D: rings from the centre to the wall, each a full "
                                 "column; the blast is shared so that all rings have the same pressure drop.")
@@ -1455,16 +1577,16 @@ class MainWindow(QMainWindow):
         head("MODE"); self.mode_box = QComboBox(); self.mode_box.addItems(list(bc.MODE_LABELS.values()))
         self.mode_box.setToolTip("\n\n".join(f"{bc.MODE_LABELS[k]}: {bc.MODE_HELP[k]}" for k in m.MODES))
         self.mode_box.currentIndexChanged.connect(self.mode_changed); rs.addWidget(self.mode_box)
-        head("CHEMISTRY"); self.model_box = QComboBox(); self.model_box.addItems(list(bc.MODEL_LABELS.values()))
+        self.chem_head = head("CHEMISTRY"); self.model_box = QComboBox(); self.model_box.addItems(list(bc.MODEL_LABELS.values()))
         self.model_box.setToolTip("\n\n".join(f"{bc.MODEL_LABELS[k]}: {bc.MODEL_HELP[k]}" for k in m.MODELS))
         self.model_box.currentIndexChanged.connect(self.model_changed); rs.addWidget(self.model_box)
-        head("SOLUTION LOSS"); self.kin_box = QComboBox(); self.kin_box.addItems(list(bc.KINETICS)); self.kin_box.setToolTip(bc.KINETICS_HELP)
+        self.kin_head = head("SOLUTION LOSS"); self.kin_box = QComboBox(); self.kin_box.addItems(list(bc.KINETICS)); self.kin_box.setToolTip(bc.KINETICS_HELP)
         self.kin_box.currentIndexChanged.connect(self.kinetics_changed); rs.addWidget(self.kin_box)
         for b_ in (self.dim_box, self.mode_box, self.model_box, self.kin_box):
             b_.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); b_.setMinimumContentsLength(12)
         nl.addStretch(1)
         btns = QVBoxLayout(); btns.setContentsMargins(12, 0, 12, 0); btns.setSpacing(6); nl.addLayout(btns)
-        chk = QPushButton("Check inputs"); chk.clicked.connect(self.check_boundaries); btns.addWidget(chk)
+        chk = QPushButton("Check inputs"); chk.clicked.connect(self.check_boundaries); btns.addWidget(chk); self.check_btn = chk
         self.run_btn = QPushButton("Run"); self.run_btn.setObjectName("run"); self.run_btn.clicked.connect(self.run_or_stop)
         btns.addWidget(self.run_btn)
         th = QHBoxLayout(); tl_ = QLabel("Theme"); tl_.setObjectName("hint"); th.addWidget(tl_)
@@ -1482,11 +1604,21 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("BlastFurnaceModel", "BlastFurnaceModel")
         self.theme_box.setCurrentText(str(self.settings.value("theme", "System")))
         self.theme_box.currentTextChanged.connect(self.theme_changed)
+        self.expert_box.setChecked(str(self.settings.value("expert", "false")).lower() == "true")
+        self.expert_box.toggled.connect(self.view_changed); self.view_changed(self.expert_box.isChecked(), save=False)
         try:
             QApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.apply_theme())
         except Exception:
             pass
         self.apply_theme()
+
+    # ---------- v7: simple / expert view
+    def view_changed(self, expert, save=True):
+        simple = not expert
+        if save: self.settings.setValue("expert", "true" if expert else "false")
+        for w_ in (self.chem_head, self.model_box, self.kin_head, self.kin_box, self.check_btn, self.preset_btn, self.case_lab, self.name):
+            w_.setVisible(expert)
+        self.setup.set_simple(simple); self.result.set_simple(simple)
 
     # ---------- theme
     def theme_changed(self, mode):
@@ -1527,7 +1659,7 @@ class MainWindow(QMainWindow):
             probs = [("error", str(e))]
         errs = [p for l, p in probs if l == "error"]; warns = [p for l, p in probs if l != "error"]
         self.status.setText(("Inputs: " + errs[0]) if errs else (f"Inputs valid ({len(warns)} warning(s))" if warns else "Inputs valid"))
-        if hasattr(self, "setup") and self.setup.tabs.currentIndex() == 0:
+        if hasattr(self, "setup") and self.setup.tabs.currentWidget() is self.setup.overview:
             self.setup.overview.refresh()
 
     def dim_changed(self, i):
@@ -1535,7 +1667,7 @@ class MainWindow(QMainWindow):
         self.case["dim"] = list(bc.DIM_LABELS)[i]
         self.status.setText("2-D: each ring is solved as a column; a run takes about n × the 1-D time per gas split."
                             if self.case["dim"] == "2D" else "1-D model.")
-        self.inputs_changed()
+        self.setup.quick.refresh(); self.inputs_changed()
 
     def model_changed(self, i):
         if self.loading: return
@@ -1582,6 +1714,7 @@ class MainWindow(QMainWindow):
             self.setup.model.refresh()
         finally:
             self.loading = False
+        self.setup.quick.refresh()
         self.status.setText(f"Mode {bc.MODE_LABELS[self.case['mode']]}"
                             + (": the charge rates will be found (about 1–5 min per run)." if self.case["mode"] == "estimate" else "."))
 
@@ -1593,8 +1726,11 @@ class MainWindow(QMainWindow):
 
     def load_preset(self, f):
         model = m.MODELS[self.model_box.currentIndex()]; mode = m.MODES[self.mode_box.currentIndex()]
-        if QMessageBox.question(self, APP_NAME, f"Replace all inputs with B.F. ({f}) from the 1967 paper (model {model}, mode {mode})?") == QMessageBox.Yes:
-            self.set_case(bc.preset_case(f, model, mode))
+        if QMessageBox.question(self, APP_NAME, f"Load B.F. ({f}) from the 1967 paper? All inputs are replaced.") == QMessageBox.Yes:
+            dim = self.case.get("dim", "1D"); case = bc.preset_case(f, model, mode); case["dim"] = dim
+            self.set_case(case)
+        else:
+            self.setup.quick.refresh()
 
     def open_case(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open case", "", "Blast furnace case (*.bfcase.json *.json)")
@@ -1698,6 +1834,7 @@ def selftest():
     w = MainWindow(); w.show(); app.processEvents()
     out = []
     try:
+        w.expert_box.setChecked(True); app.processEvents()           # v7: test every tab in the expert view first
         for mode in ("Dark", "Light"):
             w.theme_box.setCurrentText(mode); app.processEvents()
         w.case["solver"]["max_iter"] = 40; w.case["solver"]["warm_start"] = False
@@ -1743,7 +1880,7 @@ def selftest():
         w.run_case = copy.deepcopy(w.case); w.run_finished(rh); app.processEvents()
         out.append(f"1-D + hearth: hot metal {rh['hearth']['T_hm']:.0f} K")
         # v6: PCI, burden mix, charging program (preview and 2-D with the charging profile), design check
-        w.setup.tabs.setCurrentIndex(3); w.setup.charging.refresh(); w.setup.charging.add_material("Pellets"); app.processEvents()
+        w.setup.tabs.setCurrentWidget(w.setup.charging); w.setup.charging.refresh(); w.setup.charging.add_material("Pellets"); app.processEvents()
         w.case["inputs"]["W_pci"] = 8000.0; w.case["inputs"]["burden_mix"]["on"] = False
         rp = bh.solve_1d_with_hearth(bc.params_from_case(w.case), max_iter=40, max_outer=2, verbose=False)
         out.append(f"PCI 8 t/hr: RAFT {rp['rw']['Tt']:.0f} K, hot metal {rp['hearth']['T_hm']:.0f} K")
@@ -1771,6 +1908,18 @@ def selftest():
                 raise RuntimeError(f"worker {dim} failed: {got[0] if got else 'no result'}")
             w.run_case = copy.deepcopy(w.case); w.run_finished(got[0]); app.processEvents()
             out.append(f"worker {dim}: ok")
+        # v7: the simple view (quick setup, fewer tabs and plots), 1-D and 2-D results
+        w.expert_box.setChecked(False); app.processEvents()
+        w.setup.quick.refresh(); w.mode_box.setCurrentIndex(1); w.mode_box.setCurrentIndex(0); app.processEvents()
+        for i in range(w.result.tabs.count()):
+            w.result.tabs.setCurrentIndex(i); app.processEvents()
+        for i in range(w.result.inside.box.count()):
+            w.result.tabs.setCurrentIndex(1); w.result.inside.box.setCurrentIndex(i); app.processEvents()
+        w.result.run_box.setCurrentIndex(0); app.processEvents()
+        vis = [w.result.tabs.tabText(i) for i in range(w.result.tabs.count())
+               if not hasattr(w.result.tabs, "isTabVisible") or w.result.tabs.isTabVisible(i)]
+        out.append(f"simple view: result tabs {vis}, plots {w.result.inside.box.count()}")
+        w.expert_box.setChecked(True); app.processEvents()
         print("SELFTEST OK:", *out); code = 0
     except Exception:
         traceback.print_exc(); print("SELFTEST FAILED"); code = 1
