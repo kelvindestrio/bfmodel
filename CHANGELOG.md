@@ -3,6 +3,22 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.3 (2026-12-28) — Yagi grid closer to Yagi (1982): layers, solid flow, mesh plots
+- **Ore and coke layers in every cell** of the shaft, not only in the melting band. Each charge lays a coke layer and
+  then an ore layer with the burden surface shape of the charging model; the layers move down with the solids, so
+  they bend around the dead zone. Every cell gets its own resistance from Ergun's equation (vector form, |G|):
+  inside a cell ore and coke are in series upward and side by side sideways. This gives the zig-zag gas flow through
+  the layers that Yagi found.
+- **Solids as potential flow** (Yagi Eqs. 19–20) with a **dead zone** (deadman) of coke at the bottom centre
+  (radius and height are inputs). The solids are followed along their stream tubes (heating, reduction, melting) and
+  mapped back onto the mesh cells; gas sources and gas→solid heat transfer go to the cells the tubes cross. The wall
+  heat loss is taken from the wall cells only.
+- **Plots drawn on the mesh**, cell by cell (no smoothing between "rings"), with the mesh lines on top. New sheet
+  "Mesh, layers and solid flow (Yagi grid)": the mesh with ore / coke / cohesive / dead-zone cells, the solid stream
+  tubes, the gas stream lines through the layers, and a close-up of the gas velocity in each cell.
+- Still different from Yagi: regular grid (finite volumes) instead of triangles that follow the layers, and our model
+  has the Muchi / Yagi–Muchi reactions, which Yagi's 1982 model did not have.
+
 ## 8.2 (2026-12-28) — one plot at a time
 - Every result sheet with several plots now has a **"Plot" drop-down** above it, with ◀ / ▶ buttons: the plots are
   shown one by one, enlarged (with their colour bar), so you read one plot at a time. The last entry,

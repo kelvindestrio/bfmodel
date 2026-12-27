@@ -1352,7 +1352,8 @@ class ResultPage(QWidget):
         # ---- 3. 2-D
         tw = QWidget(); tl = QVBoxLayout(tw); tl.setContentsMargins(0, 8, 0, 0); sp2 = QSplitter(Qt.Vertical)
         self.sw2d = PlotSwitcher([("Temperatures, reduction and cohesive zone", plot_2d_or_note, (14, 11)),
-                                  ("Gas flow and pressure (Yagi grid)", bp.plot_gas_flow, (15, 10.5))])
+                                  ("Gas flow and pressure (Yagi grid)", bp.plot_gas_flow, (15, 10.5)),
+                                  ("Mesh, layers and solid flow (Yagi grid)", bp.plot_mesh_structure, (16, 9))])
         self.sw2d.box.currentIndexChanged.connect(lambda _: self.draw_current()); self.plot2d = self.sw2d.panels[0]
         sp2.addWidget(self.sw2d)
         self.ring_table = QTableWidget(0, 0); self.ring_table.verticalHeader().setVisible(False)

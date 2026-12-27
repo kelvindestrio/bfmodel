@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "8.2"
+APP_VERSION = "8.3"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -111,6 +111,10 @@ DIST_FIELDS = {
          "belly), so it changes smoothly from ring to ring and does not depend on the number of rings."),
         ("t_soften", "Softening starts at (top of cohesive zone)", "K", 1, 0, 1073, 1673, 10,
          "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
+        ("dm_radius", "Yagi grid: dead zone radius at the tuyeres", "r/R", 1, 2, 0.0, 0.8, 0.05,
+         "Dead zone (deadman) of coke at the bottom centre that the solids do not pass (Yagi 1982, Fig. 8a). 0 = none."),
+        ("dm_height", "Yagi grid: dead zone height above the tuyeres", "m", 1, 1, 0.0, 8.0, 0.1,
+         "Height of the dead zone cone above the tuyere level."),
         ("cz_voidage", "Yagi grid: voidage of softened ore layers", "–", 1, 2, 0.02, 0.36, 0.01,
          "Only for the 2-D grid (Yagi 1982). In the melting band the ore layers are nearly closed (Yagi 1982, Table 2: 0.10), "
          "so the gas goes up through them in series and sideways through the open coke layers."),

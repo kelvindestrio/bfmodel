@@ -495,12 +495,15 @@ def plot_2d(fig, res):
     maps = [("T", "inferno", "gas temperature T (K)", list(range(600, 2400, 200)), "%d", ISO_COL),
             ("t", "inferno", "solid temperature t (K)", list(range(600, 2400, 200)), "%d", ISO_COL),
             ("fs", "viridis", "ore reduction f_s (–)", [0.2, 0.4, 0.6, 0.8, 0.95], "%.2g", FS_COL)]
-    top = [gs[0, 0], gs[0, 1], gs[0, 2]]
+    top = [gs[0, 0], gs[0, 1], gs[0, 2]]; rings = res["rings"]
     for i, (key, cmap, lab, lev, fmt, col) in enumerate(maps):
         ax = fig.add_subplot(top[i])
-        img = _ring_image(res, key, zz, xx, geo)
-        im = ax.pcolormesh(xx, zz, img, cmap=cmap, shading="auto", rasterized=True)
-        _iso(ax, xx, zz, img, lev, fmt, col)
+        if res.get("grid") is not None:                          # v8.3: grid model -> drawn on its mesh, cell by cell
+            im = _mesh_map(ax, res, np.array([rr[key] for rr in rings]), cmap, lev, fmt, col)
+        else:
+            img = _ring_image(res, key, zz, xx, geo)
+            im = ax.pcolormesh(xx, zz, img, cmap=cmap, shading="auto", rasterized=True)
+            _iso(ax, xx, zz, img, lev, fmt, col)
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
         ax.plot(cx, cz, color=CZ_COL, lw=1.6)
         ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(lab, fontsize=10)
@@ -512,9 +515,12 @@ def plot_2d(fig, res):
     ax = fig.add_subplot(gs[0, 3])
     z0 = max(0.0, min(soft.min(), m1.min()) - 2.5)
     zz2 = np.linspace(z0, H, 320); r2 = np.array([m.diameter(z, geo) / 2 for z in zz2]); xx2 = np.linspace(-r2.max(), r2.max(), 321)
-    img = _ring_image(res, "t", zz2, xx2, geo)
-    im = ax.pcolormesh(xx2, zz2, img, cmap="inferno", shading="auto", rasterized=True)
-    _iso(ax, xx2, zz2, img, list(range(1000, 2300, 100)), "%d", label_every=2)
+    if res.get("grid") is not None:
+        im = _mesh_map(ax, res, np.array([rr["t"] for rr in rings]), "inferno", list(range(1000, 2300, 100)), "%d", ISO_COL, every=2)
+    else:
+        img = _ring_image(res, "t", zz2, xx2, geo)
+        im = ax.pcolormesh(xx2, zz2, img, cmap="inferno", shading="auto", rasterized=True)
+        _iso(ax, xx2, zz2, img, list(range(1000, 2300, 100)), "%d", label_every=2)
     ax.fill(cx, cz, facecolor=(0.6, 1.0, 0.24, 0.12), edgecolor=CZ_COL, lw=2.0)
     ax.plot(lx, lz, color=CZ_COL, lw=1.2, ls="--")
     ax.plot(r2, zz2, color=TH["outline"], lw=1.2); ax.plot(-r2, zz2, color=TH["outline"], lw=1.2)
@@ -552,6 +558,117 @@ def plot_2d(fig, res):
                Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)"),
                Line2D([], [], color=CZ_COL, lw=1.2, ls="--", label="melting starts")]
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
+
+
+# ----------------------------------------------------------------------------- v8.3: drawing on the grid mesh
+MESH_COL = (1.0, 1.0, 1.0, 0.22)
+
+
+def _mesh_lines(ax, res, every=8, color=None, lw=0.35):
+    """The grid mesh: column borders (they follow the wall taper) and every `every`-th row of cells."""
+    g = res["grid"]; geo = res["P_used"]["geo"]; Z = np.asarray(g["Z"]); e = np.asarray(g["edges"])
+    R = np.array([m.diameter(z, geo) / 2 for z in Z]); c = color or MESH_COL
+    for x in e[1:-1]:
+        ax.plot(x * R, Z, color=c, lw=lw); ax.plot(-x * R, Z, color=c, lw=lw)
+    ze = np.concatenate([[Z[0]], 0.5 * (Z[1:] + Z[:-1]), [Z[-1]]])
+    for zz_ in ze[::every]:
+        rr = m.diameter(zz_, geo) / 2; ax.plot([-rr, rr], [zz_, zz_], color=c, lw=lw)
+
+
+def _mesh_map(ax, res, vals, cmap, lev=None, fmt="%d", col=None, every=8, mesh=True, vmin=None, vmax=None):
+    """A quantity of the grid model drawn cell by cell on its mesh (no smoothing), with contour lines from the cell
+    centres and the mesh on top."""
+    g = res["grid"]; geo = res["P_used"]["geo"]; Z = np.asarray(g["Z"]); mid = np.asarray(g["r_mid"]); nr = len(mid)
+    X, ZZ = _grid_mesh(res)
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(vals), cmap=cmap, shading="flat", rasterized=True, vmin=vmin, vmax=vmax)
+    if lev:
+        Xn = np.concatenate([-mid[::-1], mid])[None, :] * np.array([m.diameter(z, geo) / 2 for z in Z])[:, None]
+        Zn = np.repeat(Z[:, None], 2 * nr, axis=1)
+        _iso(ax, Xn, Zn, _mirror_cells(vals), lev, fmt, col or ISO_COL)
+    if mesh:
+        _mesh_lines(ax, res, every)
+    return im
+
+
+def _dead_outline(ax, res, color="white"):
+    """Outline of the dead zone (deadman) cells."""
+    g = res["grid"]; d = np.asarray(g.get("dead", np.zeros((1, 1)))).astype(float)
+    if not d.any(): return
+    X, ZZ = _grid_mesh(res); mid = np.asarray(g["r_mid"]); geo = res["P_used"]["geo"]; Z = np.asarray(g["Z"])
+    Xn = np.concatenate([-mid[::-1], mid])[None, :] * np.array([m.diameter(z, geo) / 2 for z in Z])[:, None]
+    ax.contour(Xn, np.repeat(Z[:, None], 2 * len(mid), axis=1), _mirror_cells(d), levels=[0.5], colors=color,
+               linewidths=1.3, linestyles="--")
+
+
+def plot_mesh_structure(fig, res):
+    """v8.3 Yagi grid: the mesh and what each cell is (ore or coke layer, cohesive, dead zone), the solid flow
+    (potential flow, stream tubes), the gas stream lines through the layers and a close-up of the gas velocity in
+    the cells (zig-zag flow through ore and coke layers, Yagi 1982)."""
+    from matplotlib.colors import ListedColormap
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+    fig.clear(); prep(fig)
+    g = res.get("grid")
+    if g is None or "fo" not in g:
+        fig.text(0.5, 0.5, "The mesh, the layers and the solid flow come from the 2-D grid model (Yagi 1982, v8.3).\n"
+                 "Choose Model: 2-D grid, Yagi 1982 in the top bar and run again.", ha="center", va="center", fontsize=11)
+        return
+    geo = res["P_used"]["geo"]; H = geo["H"]; Z = np.asarray(g["Z"]); e = np.asarray(g["edges"]); mid = np.asarray(g["r_mid"])
+    nr = len(mid); R = np.array([m.diameter(z, geo) / 2 for z in Z]); zz, r = outline(geo, 300)
+    X, ZZ = _grid_mesh(res); Xs, Zs, psi = _streamfunction(res)
+    gs = fig.add_gridspec(1, 4, wspace=0.28, left=0.04, right=0.99, top=0.88, bottom=0.14)
+    def frame(ax, title, first=False, ylim=(H, 0)):
+        ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
+        ax.set_ylim(*ylim); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10); ax.set_xlabel("radius (m)")
+        if first: ax.set_ylabel("depth below stock line (m)")
+    # (a) mesh and what each cell is
+    ax = fig.add_subplot(gs[0, 0])
+    kind = np.clip(np.asarray(g["fo"]), 0, 1)                                  # 0 coke ... 1 ore
+    cz = np.asarray(g["fcz"]) > 0.3; dead = np.asarray(g["dead"])
+    lay = np.where(dead, 3.0, np.where(cz & (kind > 0.5), 2.0, np.where(kind > 0.5, 1.0, 0.0)))
+    cmap = ListedColormap(["#3a3a3a", "#b5651d", CZ_COL, "#8a8f98"])
+    ax.pcolormesh(X, ZZ, _mirror_cells(lay), cmap=cmap, vmin=-0.5, vmax=3.5, shading="flat", rasterized=True)
+    _mesh_lines(ax, res, every=4, color=(1, 1, 1, 0.28), lw=0.3)
+    frame(ax, f"mesh {nr} × {len(Z)} cells: ore and coke layers", True)
+    ax.legend(handles=[Patch(color="#b5651d", label="ore layer"), Patch(color="#3a3a3a", label="coke layer"),
+                       Patch(color=CZ_COL, label="cohesive ore"), Patch(color="#8a8f98", label="dead zone (coke)")],
+              loc="upper center", fontsize=7.5, ncol=2, framealpha=0.9, bbox_to_anchor=(0.5, -0.07))
+    # (b) solid flow
+    ax = fig.add_subplot(gs[0, 1])
+    Fs = np.asarray(g["Fs_node"]); A = np.asarray(g["A"])
+    vs = np.where(dead, np.nan, Fs / np.maximum(A, 1e-9)); vs = vs / np.nanmean(vs)
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(vs), cmap="Blues", shading="flat", rasterized=True, vmin=0, vmax=np.nanpercentile(vs, 98))
+    xt = np.asarray(g["xi_tubes"])
+    for k in range(1, xt.shape[0] - 1):
+        ax.plot(xt[k] * R, Z, color="#0b3d91", lw=0.9); ax.plot(-xt[k] * R, Z, color="#0b3d91", lw=0.9)
+    _dead_outline(ax, res, "#555555")
+    frame(ax, "solid flow: stream tubes (potential flow)")
+    cb = fig.colorbar(im, ax=ax, shrink=0.6, pad=0.02); cb.set_label("solid descent speed / mean", fontsize=8); cb.ax.tick_params(labelsize=7.5)
+    # (c) gas stream lines through the layers
+    ax = fig.add_subplot(gs[0, 2])
+    ax.pcolormesh(X, ZZ, _mirror_cells(kind), cmap=ListedColormap(["#d9d9d9", "#e8b98a"]), vmin=0, vmax=1, shading="flat", rasterized=True)
+    ax.contour(Xs, Zs, psi, levels=np.linspace(0.05, 0.95, 19), colors="#c0392b", linewidths=0.7)
+    _dead_outline(ax, res, "#555555")
+    frame(ax, "gas stream lines (5 % of the gas per band)")
+    # (d) close-up: gas velocity per cell through the layers
+    ax = fig.add_subplot(gs[0, 3])
+    uz, ur = _gas_velocity(res)
+    z_a = max(0.0, float(np.min(res["P_used"]["geo"]["L_shaft"] * 0.45))); z_b = z_a + 3.0
+    js = np.where((Z >= z_a) & (Z <= z_b))[0]
+    ax.pcolormesh(X, ZZ, _mirror_cells(kind), cmap=ListedColormap(["#d9d9d9", "#e8b98a"]), vmin=0, vmax=1, shading="flat", rasterized=True)
+    _mesh_lines(ax, res, every=1, color=(0, 0, 0, 0.12), lw=0.3)
+    qx, qz, qu, qv = [], [], [], []
+    for j in js[::2]:
+        for k in range(nr):
+            qx.append(mid[k] * R[j]); qz.append(Z[j]); qu.append(ur[k, j]); qv.append(-uz[k, j])
+    sp = np.hypot(qu, qv).max() or 1.0
+    ax.quiver(qx, qz, np.array(qu) / sp, np.array(qv) / sp, color="#c0392b", angles="xy", scale_units="xy",
+              scale=1.0 / max(0.9 * (e[1] - e[0]) * R[js].mean(), 1e-3), width=0.006, pivot="middle")
+    ax.plot(r, zz, color=TH["outline"], lw=1)
+    ax.set_xlim(0, float(R[js].max()) * 1.02); ax.set_ylim(z_b, z_a); ax.set_aspect("equal"); ax.grid(False)
+    ax.set_title(f"close-up {z_a:.0f}–{z_b:.0f} m: gas velocity in each cell", fontsize=10); ax.set_xlabel("radius (m)")
+    fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D grid model after Yagi, Takeda & Omori (1982) — mesh, burden layers, "
+                 f"solid flow and gas flow", fontweight="bold", fontsize=11.5, y=0.98)
 
 
 # ----------------------------------------------------------------------------- v8.1: gas flow of the Yagi grid model
@@ -614,6 +731,8 @@ def plot_gas_flow(fig, res):
     T = np.array([rr["T"] for rr in rings]); eta = 100 * np.array([rr["y"] / np.maximum(rr["x"] + rr["y"], 1e-9) for rr in rings])
     levels = np.linspace(0.1, 0.9, 9)
     def frame(ax, title, first=False):
+        _mesh_lines(ax, res, every=8)
+        if "dead" in g: _dead_outline(ax, res)
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
         ax.plot(cx, cz, color=CZ_COL, lw=1.6)
         ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10)

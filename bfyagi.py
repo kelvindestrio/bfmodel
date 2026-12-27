@@ -60,78 +60,177 @@ def _setup(Q, t_c):
     return mb, Ws, rw, ctx
 
 
-def pressure_field(P, cols, Qs, A, S, edges, Ftot, nflux=None, inner=8):
-    """Yagi's 2-D gas flow on the grid: returns P (nr, N), up-flow through the faces Fz (nr, N-1), sideways flow
-    Frad (nr-1, N) (column i -> i+1) and the flux used for the permeability."""
+def deadman_mask(P, Z, mid):
+    """Cells of the dead zone (deadman): a cone of coke at the bottom centre that the solids do not pass through
+    (Yagi 1982, Fig. 8a). Radius dm_radius (r/R) at the tuyere level, top dm_height (m) above it."""
+    nr, N = len(mid), len(Z)
+    if not P.get("deadman", True):
+        return np.zeros((nr, N), bool)
+    hd = float(P.get("dm_height", 3.0)); rd = min(float(P.get("dm_radius", 0.5)), 0.8)
+    if hd <= 0 or rd <= 0:
+        return np.zeros((nr, N), bool)
+    lim = rd * np.clip((Z - (Z[-1] - hd)) / hd, 0.0, None)
+    return mid[:, None] < lim[None, :]
+
+
+def solid_flow(P, edges, Z, dead):
+    """Solids as potential flow (Yagi 1982, Eqs. 19-20): div v = 0, v = -grad(phi), no flow through the wall and the
+    dead zone, even descent at the stock line, out at the tuyere level outside the dead zone. Finite volumes on the
+    same grid. Returns the solid stream function at the column edges psi (nr+1, N) (share of the solids inside), the
+    stream-tube borders xi (nr+1, N) (tube k starts as column k at the top), the tube areas A (nr, N) and the fluxes."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.linalg import spsolve
-    nr = len(cols); Z = np.asarray(cols[0]["Z"]); N = len(Z); h = float(Z[1] - Z[0]); P0 = float(P["P0"])
-    perm = [bf2d._ring_perm(c, Q, P)[0] for c, Q in zip(cols, Qs)]
+    nr, N = dead.shape; geo = P["geo"]; h = float(Z[1] - Z[0])
+    R = np.array([m.diameter(z, geo) / 2 for z in Z]); e2 = edges ** 2; a = e2[1:] - e2[:-1]
+    A = np.pi * R[None, :] ** 2 * a[:, None]
+    rm = 0.5 * (edges[1:] + edges[:-1]); rb = edges[1:-1]
+    live = ~dead
+    Cax = 0.5 * (A[:, :-1] + A[:, 1:]) / h * (live[:, :-1] & live[:, 1:])
+    Crad = (2 * np.pi * rb[:, None] * h / (rm[1:] - rm[:-1])[:, None]) * np.ones((1, N)) * (live[:-1] & live[1:])
+    Cb = np.where(live[:, -1], A[:, -1] / (h / 2), 0.0)
+    idx = np.arange(nr * N).reshape(nr, N)
+    d = np.zeros((nr, N)); rows, cols, vals = [], [], []
+    def link(i1, i2, c):
+        rows.extend([i1.ravel(), i2.ravel()]); cols.extend([i2.ravel(), i1.ravel()]); vals.extend([-c.ravel(), -c.ravel()])
+    d[:, :-1] += Cax; d[:, 1:] += Cax; link(idx[:, :-1], idx[:, 1:], Cax)
+    d[:-1] += Crad; d[1:] += Crad; link(idx[:-1], idx[1:], Crad)
+    d[:, -1] += Cb
+    d = np.where(live, d, 1.0)                                   # dead cells: phi = 0, no links
+    b = np.zeros((nr, N)); b[:, 0] = a * np.where(live[:, 0], 1.0, 0.0)
+    M = coo_matrix((np.concatenate(vals + [d.ravel()]), (np.concatenate(rows + [idx.ravel()]),
+                    np.concatenate(cols + [idx.ravel()]))), shape=(nr * N, nr * N)).tocsr()
+    phi = spsolve(M, b.ravel()).reshape(nr, N)
+    Fd = Cax * (phi[:, :-1] - phi[:, 1:])                         # down through face j+1/2
+    Fr = Crad * (phi[:-1] - phi[1:])                              # outward, column i -> i+1
+    Fn = np.empty((nr, N)); Fn[:, 0] = b[:, 0]; Fn[:, -1] = Cb * phi[:, -1]; Fn[:, 1:-1] = 0.5 * (Fd[:, :-1] + Fd[:, 1:])
+    Fn = np.maximum(Fn, 0.0)
+    psi = np.vstack([np.zeros(N), np.cumsum(Fn, axis=0)]) / np.maximum(Fn.sum(axis=0), 1e-12)
+    xi2 = np.zeros((nr + 1, N)); q = e2.copy(); q[0] = 1e-9; q[-1] = 1.0
+    for j in range(N):
+        ps = psi[:, j] + 1e-12 * np.arange(nr + 1)
+        xi2[:, j] = np.interp(q, ps, e2)
+    xi2[-1] = 1.0
+    xi2 = np.maximum.accumulate(xi2, axis=0)
+    At = np.pi * R[None, :] ** 2 * np.maximum(xi2[1:] - xi2[:-1], 1e-4 * a[:, None])
+    return dict(psi=psi, xi=np.sqrt(xi2), A=At, Fd=Fd, Fr=Fr, Fn=Fn, dead=dead)
+
+
+def layer_ore_fraction(P, edges, Z, sf, ore_f, sub=4):
+    """Ore share of every cell from the layer structure (Yagi: each element is ore or coke). Each charge lays a coke
+    layer, then an ore layer, with the burden surface shape of the charging model (bfcharge); the layers move down
+    with the solids along the stream tubes, so they bend around the dead zone. The period is one charge (even
+    descent); the ore share along the radius follows the burden profile of the run."""
+    import bfcharge
+    nr, N = sf["A"].shape; geo = P["geo"]; Rt = geo["D_throat"] / 2; mid = 0.5 * (edges[1:] + edges[:-1])
+    cp = bfcharge.profile_for(P); T_per = float(cp["mean_thickness"])
+    s0 = float(np.max(cp["surface"])) - np.asarray(cp["surface"])               # depth of the surface below its top
+    vol = P["bed_volumes"]; tot = sum(vol.values())
+    v_ore = sum(vol.get(k, 0.0) for k in bf2d.ORE_VOLS) / tot
+    fo_top = np.clip(v_ore * ore_f, 0.0, 0.98)                                  # ore share of a charge, per column
+    h = float(Z[1] - Z[0])
+    # volume depth along each tube: depth at the stock line that holds the same volume
+    At = sf["A"]; dep = np.concatenate([np.zeros((nr, 1)), np.cumsum(0.5 * (At[:, 1:] + At[:, :-1]) * h, axis=1)], axis=1) / At[:, :1]
+    xi = sf["xi"]; fo = np.zeros((nr, N))
+    for j in range(N):
+        for ss in range(sub):
+            zz = Z[j] + h * ((ss + 0.5) / sub - 0.5)
+            jj = min(max(zz / h, 0.0), N - 1.0001); j0 = int(jj); w = jj - j0
+            xb2 = (1 - w) * xi[:, j0] ** 2 + w * xi[:, j0 + 1] ** 2
+            dd = (1 - w) * dep[:, j0] + w * dep[:, j0 + 1]
+            for i in range(nr):
+                x2 = mid[i] ** 2
+                k = int(np.clip(np.searchsorted(xb2, x2) - 1, 0, nr - 1))
+                u = (x2 - xb2[k]) / max(xb2[k + 1] - xb2[k], 1e-9)
+                if not (0.0 <= u <= 1.0):                                       # inside the dead zone: coke
+                    continue
+                xt = np.sqrt(edges[k] ** 2 + u * (edges[k + 1] ** 2 - edges[k] ** 2))
+                ph = ((dd[k] - np.interp(xt, cp["r_norm"], s0)) / T_per) % 1.0
+                fo[i, j] += (ph < float(np.interp(xt, mid, fo_top))) / sub
+    return fo
+
+
+def cell_perm(P, n_mag, rho_N, T, Pk, fo, fcz, fdr):
+    """Yagi's a0 = |G| / |grad p| from Ergun's equation in every cell (vectorial form, Eq. 1): ore and coke layers
+    inside a cell are in series upward and side by side sideways; the ore part is lumpy, cohesive (voidage
+    cz_voidage) or already dripped (coke)."""
+    eps = float(P["eps"]); mu = m.gas_viscosity(T); rho = m.gas_density_actual(rho_N, T, Pk / m.P_ATM)
+    def one(e, dp):
+        G = rho_N * np.maximum(n_mag, 1e-6); Re = dp * G / mu; Jk = 1.75 + 150.0 * (1 - e) / Re
+        return n_mag / np.maximum(Jk * (1 - e) * G ** 2 / (m.GC * e ** 3 * dp * rho), 1e-12)
+    a_ol = one(float(P.get("eps_ore", eps)), P["dp_ore"]); a_c = one(float(P.get("eps_coke", eps)), P["dc"])
+    a_oc = one(float(P.get("cz_voidage", 0.10)), P["dp_ore"])
+    fm = np.clip(1.0 - fcz - fdr, 0.0, 1.0)
+    ore_z = 1.0 / (fm / a_ol + fcz / a_oc + fdr / a_c); ore_r = fm * a_ol + fcz * a_oc + fdr * a_c
+    az = 1.0 / (fo / ore_z + (1 - fo) / a_c); ar = fo * ore_r + (1 - fo) * a_c
+    return az, ar
+
+
+def pressure_field(P, edges, Z, A, S, Ftot, perm, nflux=None, inner=8):
+    """Yagi's 2-D gas flow on the grid: Ergun (linearised, a0 from the last flow) + continuity with the gas made by
+    the reactions. Top: P0; tuyere level: one common pressure. Returns P (nr, N), up-flow through the faces
+    Fz (nr, N-1), sideways flow Frad (nr-1, N) (column i -> i+1) and |G| per cell."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import spsolve
+    nr, N = A.shape; h = float(Z[1] - Z[0]); P0 = float(P["P0"])
     Rz = np.array([m.diameter(z, P["geo"]) / 2 for z in Z])
     rm = 0.5 * (edges[1:] + edges[:-1]); rb = edges[1:-1]
-    if nflux is None:
-        nflux = np.maximum(np.array([c["Fcell"] for c in cols]), 1e-6) / A
+    face = 2 * np.pi * rb[:, None] * Rz[None, :] * h
     ni = N - 2; nu = nr * ni + 1; ib = nu - 1
-    I = np.arange(nr)[:, None] * ni + (np.arange(1, N - 1)[None, :] - 1)          # unknown index of interior nodes
+    I = np.arange(nr)[:, None] * ni + (np.arange(1, N - 1)[None, :] - 1)
     for it in range(inner):
-        az = np.zeros((nr, N)); ar = np.zeros((nr, N))
-        for k in range(nr):
-            az[k], ar[k] = perm[k](nflux[k])
-        Cax = 0.5 * (A[:, :-1] + A[:, 1:]) * 0.5 * (az[:, :-1] + az[:, 1:]) / h       # face j+1/2
+        az, ar = perm(nflux)
+        Cax = 0.5 * (A[:, :-1] + A[:, 1:]) * 2 * az[:, :-1] * az[:, 1:] / np.maximum(az[:, :-1] + az[:, 1:], 1e-30) / h
         hm = 2 * ar[:-1] * ar[1:] / np.maximum(ar[:-1] + ar[1:], 1e-30)
-        Crad = 2 * np.pi * rb[:, None] * Rz[None, :] * h * hm / ((rm[1:] - rm[:-1])[:, None] * Rz[None, :])
+        Crad = face * hm / ((rm[1:] - rm[:-1])[:, None] * Rz[None, :])
         rows, colsI, vals = [], [], []; b = np.zeros(nu)
         def add(r_, c_, v_):
             rows.append(np.ravel(r_)); colsI.append(np.ravel(c_)); vals.append(np.ravel(v_))
-        # axial: node j with node j-1 (face j-1) and j+1 (face j)
         up = Cax[:, 0:N - 2]; dn = Cax[:, 1:N - 1]
-        add(I, I, up + dn)
-        b[I.ravel()] += (S[:, 1:N - 1] * h).ravel()
-        b[I[:, 0]] += up[:, 0] * P0                                              # j-1 = 0: top pressure
-        add(I[:, 1:], I[:, :-1], -up[:, 1:])
-        add(I[:, :-1], I[:, 1:], -dn[:, :-1])
-        add(I[:, -1], np.full(nr, ib), -dn[:, -1])                                # j+1 = N-1: common bottom pressure
-        # radial
+        add(I, I, up + dn); b[I.ravel()] += (S[:, 1:N - 1] * h).ravel(); b[I[:, 0]] += up[:, 0] * P0
+        add(I[:, 1:], I[:, :-1], -up[:, 1:]); add(I[:, :-1], I[:, 1:], -dn[:, :-1]); add(I[:, -1], np.full(nr, ib), -dn[:, -1])
         cr = Crad[:, 1:N - 1]
         add(I[:-1], I[:-1], cr); add(I[1:], I[1:], cr); add(I[:-1], I[1:], -cr); add(I[1:], I[:-1], -cr)
-        # bottom plenum
         cb = Cax[:, N - 2]
         add(np.full(nr, ib), np.full(nr, ib), cb); add(np.full(nr, ib), I[:, -1], -cb)
         b[ib] += Ftot + float(np.sum(S[:, N - 1]) * h / 2)
         M = coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(colsI))), shape=(nu, nu)).tocsr()
         sol = spsolve(M, b)
         Pf = np.empty((nr, N)); Pf[:, 0] = P0; Pf[:, -1] = sol[ib]; Pf[:, 1:-1] = sol[I]
-        Fz = Cax * (Pf[:, 1:] - Pf[:, :-1])                                       # up-flow through face j+1/2
+        Fz = Cax * (Pf[:, 1:] - Pf[:, :-1])
+        Frad = Crad * (Pf[:-1] - Pf[1:]); Frad[:, 0] = 0.0; Frad[:, -1] = 0.0
         Fn = np.empty((nr, N)); Fn[:, 0] = Fz[:, 0]; Fn[:, -1] = Fz[:, -1]; Fn[:, 1:-1] = 0.5 * (Fz[:, :-1] + Fz[:, 1:])
-        new = np.maximum(np.abs(Fn), 1e-3 * np.abs(Fn).mean()) / A
+        q = np.abs(Frad) / face; qr = np.zeros((nr, N)); qr[:-1] += 0.5 * q; qr[1:] += 0.5 * q
+        new = np.hypot(Fn / A, qr); new = np.maximum(new, 1e-3 * new.mean())
+        if nflux is None:
+            nflux = new; continue
         ch = float(np.max(np.abs(new - nflux) / nflux)); nflux = 0.5 * nflux + 0.5 * new
         if ch < 2e-3:
             break
-    Frad = Crad * (Pf[:-1] - Pf[1:]); Frad[:, 0] = 0.0; Frad[:, -1] = 0.0
     return Pf, Fz, Frad, nflux
 
 
-def _rates(cols, Qs, ctxs, gas, sol, Z):
-    """Rates and heat terms in every cell (balance_equations of the column at the cell state)."""
-    nr, N = gas["T"].shape
-    out = {k: np.zeros((nr, N)) for k in ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "hp", "rho_N", "w", "v",
-                                         "q4g", "A", "C", "melted")}
-    for i in range(nr):
-        Q, ctx, c = Qs[i], ctxs[i], cols[i]
-        h = float(Z[1] - Z[0])
-        for j, z in enumerate(Z):
-            phi = min(max((z + h / 2 - c["z_melt"]) / h, 0.0), 1.0)      # melted share of the cell (smooth front)
-            s = [gas["T"][i, j], sol["t"][i, j], min(sol["fs"][i, j], 1.0), min(sol["fl"][i, j], 1.0), gas["x"][i, j],
-                 max(gas["y"][i, j], 0.0), sol["rhob"][i, j], gas["P"][i, j], gas["w"][i, j], sol["fc"][i, j], sol["fsi"][i, j]]
-            exs = [(1.0 - phi, m.balance_equations(z, s, False, ctx, Q, extra=True)[1])] if phi < 1.0 else []
-            if phi > 0.0:
-                exs.append((phi, m.balance_equations(z, s, True, ctx, Q, extra=True)[1]))
-            for k in ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "hp", "rho_N", "w", "v", "q4g", "A"):
-                out[k][i, j] = sum(wt * ex[k] for wt, ex in exs)
-            ex = exs[-1][1]
-            out["C"][i, j] = m.gas_specific_heat(s[0], s[4], s[5], ex["w"], ex["v"])[0]
-            out["melted"][i, j] = phi
-        Q["Fb"] = Q["_xf"]["Fb0"]; ctx["phi_H"] = ctx["_phiH0"]
+def _overlap(xi, edges):
+    """Share of every grid cell covered by every solid stream tube: (nt, nr, N)."""
+    e2 = edges ** 2; x2 = xi ** 2
+    lo = np.maximum(x2[:-1, None, :], e2[None, :-1, None]); hi = np.minimum(x2[1:, None, :], e2[None, 1:, None])
+    return np.clip(hi - lo, 0.0, None) / (e2[1:] - e2[:-1])[None, :, None]
+
+
+def _tube_rates(Q, ctx, Z, gas_t, sol_t, z1):
+    """Rates and heat terms along one stream tube (smooth melting front)."""
+    N = len(Z); h = float(Z[1] - Z[0]); keys = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "hp", "q4g")
+    out = {k: np.zeros(N) for k in keys}; out["phi"] = np.zeros(N)
+    for j, z in enumerate(Z):
+        phi = min(max((z + h / 2 - z1) / h, 0.0), 1.0)
+        s = [gas_t["T"][j], sol_t["t"][j], min(sol_t["fs"][j], 1.0), min(sol_t["fl"][j], 1.0), gas_t["x"][j],
+             max(gas_t["y"][j], 0.0), sol_t["rhob"][j], gas_t["P"][j], gas_t["w"][j], sol_t["fc"][j], sol_t["fsi"][j]]
+        exs = [(1.0 - phi, m.balance_equations(z, s, False, ctx, Q, extra=True)[1])] if phi < 1.0 else []
+        if phi > 0.0:
+            exs.append((phi, m.balance_equations(z, s, True, ctx, Q, extra=True)[1]))
+        for k in keys:
+            out[k][j] = sum(wt * ex[k] for wt, ex in exs)
+        out["phi"][j] = phi
+    Q["Fb"] = Q["_xf"]["Fb0"]; ctx["phi_H"] = ctx["_phiH0"]
     return out
 
 
@@ -178,21 +277,29 @@ def _column_result(Q, ctx, mb, Ws, rw, Z, gas, sol, i, info, hist, conv, sec):
 
 def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400, drift_tol=0.3, window=20,
                relax=0.7, hearth_every=10, **solver):
-    """Solve the r-z grid model. Returns a 2-D result (same keys as the ring model, columns in res['rings'],
-    plus res['grid'] with the gas flow field)."""
-    tic = time.time(); P = dict(P); nr = int(nr or P.get("n_cols", 16))
-    H = P["geo"]["H"]; n_grid = int(solver.get("n_grid", 201)); Z = np.linspace(0, H, n_grid); N = n_grid; h = H / (N - 1)
+    """Solve the r-z grid model (v8.3). Returns a 2-D result: columns of the grid in res['rings'] (for the tables and
+    the 1-D style plots) and the whole field in res['grid'] (mesh, layers, dead zone, solid and gas flow)."""
+    tic = time.time(); P = dict(P); nr = int(nr or P.get("n_cols", 16)); geo = P["geo"]
+    H = geo["H"]; n_grid = int(solver.get("n_grid", 201)); Z = np.linspace(0, H, n_grid); N = n_grid; h = H / (N - 1)
     edges = grid_edges(nr); a = edges[1:] ** 2 - edges[:-1] ** 2; mid = 0.5 * (edges[1:] + edges[:-1])
     ore_f, chg = column_ore_factors(P, edges)
+    Rz = np.array([m.diameter(z, geo) / 2 for z in Z]); Acell = np.pi * Rz[None, :] ** 2 * a[:, None]
+    hj = np.full(N, h); hj[0] = hj[-1] = h / 2; V = Acell * hj[None, :]
+    # ---- fixed structure: dead zone, solid flow (stream tubes), ore and coke layers
+    dead = deadman_mask(P, Z, mid); sf = solid_flow(P, edges, Z, dead); xi = sf["xi"]; At = sf["A"]
+    ov = _overlap(xi, edges); covered = ov.sum(axis=0)                         # (tube, column, height)
+    xic = np.sqrt(0.5 * (xi[:-1] ** 2 + xi[1:] ** 2))                           # tube centre lines (r/R)
+    fo = layer_ore_fraction(P, edges, Z, sf, ore_f) if P.get("layers", True) else \
+        np.outer(np.clip(ore_f * sum(P["bed_volumes"].get(k, 0) for k in bf2d.ORE_VOLS) / sum(P["bed_volumes"].values()), 0, 1), np.ones(N))
+    zr = H - float(P.get("raceway_zone", 0.3))
+    part = lambda lo_, hi_: np.clip((np.minimum(Z + h / 2, hi_) - np.maximum(Z - h / 2, lo_)) / h, 0.0, 1.0)
     stop = [False]
     def report(d):
         if callback is not None and callback(d) is False:
             stop[0] = True
     # ---- first guess: the whole furnace as 1-D
-    if init is not None and init.get("dim") == "2D" and init.get("grid") is not None and len(init["rings"]) == nr:
-        base = None; start = init
-    else:
-        start = None
+    start = init if (init is not None and init.get("grid") is not None and len(init["rings"]) == nr) else None
+    if start is None:
         cb = None
         if callback is not None:
             def cb(it, Zb, prof, row):
@@ -203,131 +310,160 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
                                callback=cb, drift_tol=1.5, window=15, n_grid=n_grid)
         if stop[0]:
             raise RuntimeError("Stopped by the user during the first guess (no 2-D result yet).")
-    g = a.copy() if start is None else np.array(start["gas_share"])
     gas = {k: np.zeros((nr, N)) for k in ("T", "x", "y", "w", "P")}
-    sol = {k: np.zeros((nr, N)) for k in m.SOLID_KEYS}
-    info = [dict() for _ in range(nr)]
+    solt = {k: np.zeros((nr, N)) for k in m.SOLID_KEYS}                         # solids along the tubes
+    tinfo = []
     for i in range(nr):
         src = base if start is None else start["rings"][i]
         for k in gas: gas[k][i] = np.interp(Z, src["Z"], src[k])
-        for k in sol: sol[k][i] = np.interp(Z, src["Z"], src[k])
-        info[i] = dict(z_melt=float(src["z_melt"]), z_melt_end=float(src["z_melt_end"]), m_end=float(src.get("melted_fraction", 1.0)))
-        info[i]["zp"] = (info[i]["z_melt"], min(info[i]["z_melt_end"], H + 1.0))
+        for k in solt: solt[k][i] = np.interp(Z, src["Z"], src[k])
+        tinfo.append(dict(z_melt=float(src["z_melt"]), z_melt_end=float(src["z_melt_end"]), m_end=float(src.get("melted_fraction", 1.0))))
     Fcell = (np.outer(a, np.interp(Z, base["Z"], base["F"])) if start is None else np.array(start["grid"]["Fn"]))
     nflux = None; rt_old = None; hist = []; T_hist = []; conv = False; hres = None; grid = None
-    wgs = bool(P.get("wgs_rate"))
+    wgs = bool(P.get("wgs_rate")); g = a.copy()
+    rkeys = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "q4g")
     for it in range(max_iter):
         if stop[0]:
             break
-        # ---- columns: parameters (blast share g), setup, carrier for the solid sweep
-        Qs, ctxs, setups = [], [], []
-        for i in range(nr):
-            Q = bf2d.ring_parameters(P, i, nr, ore_f, g, edges=(edges[i], edges[i + 1]))
-            mb, Ws, rw, ctx = _setup(Q, min(sol["t"][i, -1], 2300.0))
+        Pf_ = dict(P)
+        t_bot = float(np.sum(a * solt["t"][:, -1]))
+        rwA = m.raceway_conditions(Pf_, t_c=min(t_bot, 2300.0)); Ftot = float(rwA["F1"])
+        hrat = rwA["w1"] / max(rwA["w1"] + rwA["z1"], 1e-9)                      # H2 + H2O share of (N2 + H2 + H2O)
+        U = m.wall_heat_transfer_coefficient(P, max(float(gas["T"][:, 0].mean()), 400.0), rwA["Tm"])
+        # ---- 1. solids along every stream tube
+        Qs, ctxs = [], []; rts = []
+        for k in range(nr):
+            Q = bf2d.ring_parameters(P, k, nr, ore_f, g, edges=(edges[k], edges[k + 1]))
+            Q["geo"] = dict(Q["geo"], _A=(Z.copy(), At[k].copy()))
+            mb, Ws, rw, ctx = _setup(Q, min(solt["t"][k, -1], 2300.0))
+            gt = {q: np.array([np.interp(xic[k, j], mid, gas[q][:, j]) for j in range(N)]) for q in gas}
+            nd = np.array([np.interp(xic[k, j], mid, Fcell[:, j] / Acell[:, j]) for j in range(N)])
             base_car = (0.79 - Q["O2_enrich"]) * 60.0 * Q["Fb"] + ctx["_phiH0"]
-            car = np.maximum(Fcell[i], 1e-3 * Fcell.mean()) * (1 - gas["x"][i] - gas["y"][i]) / base_car
-            Q["_xf"] = dict(Z=Z.copy(), c=np.clip(car, 0.05, 20.0), Lin=np.zeros(N), Td=gas["T"][i], xd=gas["x"][i],
-                            yd=gas["y"][i], wd=gas["w"][i], Fb0=Q["Fb"])
-            Qs.append(Q); ctxs.append(ctx); setups.append((mb, Ws, rw))
-        # ---- 1. solids: straight down in every column
-        for i in range(nr):
-            prof = {k: gas[k][i] for k in ("T", "x", "y", "P", "w")}
-            t0 = m.top_solid_temperature(Qs[i], gas["T"][i, 0])
-            new, z1, z2, m_end = m.solids_sweep(Qs[i], Z, prof, ctxs[i], t0)
-            for k, row in zip(m.SOLID_KEYS, new):
-                sol[k][i] = np.clip(row, 0, 1) if k in ("fs", "fl", "fc", "fsi") else row
-            zp = info[i].get("zp", (z1, z2)); b_ = float(P.get("band_relax", 0.25))   # band used for the permeability:
-            info[i] = dict(z_melt=z1, z_melt_end=z2, m_end=m_end,                     # under-relaxed (it would flip-flop)
-                           zp=(zp[0] + b_ * (z1 - zp[0]), zp[1] + b_ * (min(z2, H + 1.0) - zp[1])))
-            Qs[i]["Fb"] = Qs[i]["_xf"]["Fb0"]; ctxs[i]["phi_H"] = ctxs[i]["_phiH0"]
-            rw = m.raceway_conditions(Qs[i], t_c=min(sol["t"][i, -1], 2300.0)); setups[i] = (setups[i][0], setups[i][1], rw)
-        # ---- 2. rates in every cell
-        cols = [dict(Z=Z, T=gas["T"][i], P=gas["P"][i], z_melt=info[i]["z_melt"], z_melt_end=info[i]["z_melt_end"],
-                     Fcell=Fcell[i]) for i in range(nr)]
-        rt = _rates(cols, Qs, ctxs, gas, sol, Z)
-        if rt_old is not None:                                    # sources under-relaxed (the melting front moves cell by cell)
+            car = np.maximum(nd, 1e-3 * nd.mean()) * At[k] * (1 - gt["x"] - gt["y"]) / base_car
+            Q["_xf"] = dict(Z=Z.copy(), c=np.clip(car, 0.02, 50.0), Lin=np.zeros(N), Td=gt["T"], xd=gt["x"], yd=gt["y"],
+                            wd=gt["w"], Fb0=Q["Fb"])
+            t0 = m.top_solid_temperature(Q, gt["T"][0])
+            new, z1, z2, m_end = m.solids_sweep(Q, Z, gt, ctx, t0)
+            for q, row in zip(m.SOLID_KEYS, new):
+                solt[q][k] = np.clip(row, 0, 1) if q in ("fs", "fl", "fc", "fsi") else row
+            Q["Fb"] = Q["_xf"]["Fb0"]; ctx["phi_H"] = ctx["_phiH0"]
+            tinfo[k] = dict(z_melt=z1, z_melt_end=z2, m_end=m_end)
+            r_ = _tube_rates(Q, ctx, Z, gt, {q: solt[q][k] for q in solt}, z1)
+            r_["K3"] = 6.0 * (1 - Q["eps"]) / (Q["phi_p"] * Q["dp"]) * r_["hp"]
+            Qs.append(Q); ctxs.append(ctx); rts.append(r_)
+        RT = {q: np.array([r_[q] for r_ in rts]) for q in rkeys + ("K3", "phi")}
+        if rt_old is not None:                                    # reaction sources under-relaxed (moving melting front)
             sr = float(P.get("source_relax", 0.5))
-            for k in ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8"):
-                rt[k] = sr * rt[k] + (1 - sr) * rt_old[k]
-        rt_old = rt
-        for i in range(nr):
-            cols[i]["rho_N"] = rt["rho_N"][i]; cols[i]["z_melt"], cols[i]["z_melt_end"] = info[i]["zp"]
-        A = rt["A"]; hj = np.full(N, h); hj[0] = hj[-1] = h / 2; V = A * hj[None, :]
-        R1, R3 = rt["R1"], rt["R3"]                    # R1 only in solid ore, R3 only in molten FeO (zero elsewhere)
-        S = 22.4 * A * (rt["R2"] + R3 + rt["R4"] + rt["R6"] + 2 * rt["R8"])        # gas made, Nm3/hr per m
-        Ftot = float(sum(st[2]["F1"] for st in setups))
+            for q in rkeys: RT[q] = sr * RT[q] + (1 - sr) * rt_old[q]
+        rt_old = {q: RT[q].copy() for q in rkeys}
+        # ---- 2. tubes -> grid cells
+        cell = {q: np.einsum("kij,kj->ij", ov, RT[q]) for q in rkeys}
+        K3c = np.einsum("kij,kj->ij", ov, RT["K3"]); K3t = np.einsum("kij,kj->ij", ov, RT["K3"] * solt["t"])
+        fcz_t = np.array([part(c["z_melt"], min(c["z_melt_end"], zr)) for c in tinfo])
+        fdr_t = np.clip(np.array([part(c["z_melt_end"], 1e9) for c in tinfo]) + part(zr, 1e9)[None, :], 0, 1)
+        fcz = np.einsum("kij,kj->ij", ov, fcz_t); fdr = np.clip(np.einsum("kij,kj->ij", ov, fdr_t) + (1 - covered), 0, 1 - fcz)
+        S = 22.4 * Acell * (cell["R2"] + cell["R3"] + cell["R4"] + cell["R6"] + 2 * cell["R8"])
+        # gas properties in every cell
+        x_, y_ = gas["x"], np.maximum(gas["y"], 0.0); hH = hrat * (1 - x_ - y_)
+        if not wgs:
+            Kq = m.K7(gas["T"]); gas["w"] = Kq * x_ * hH / np.maximum(Kq * x_ + y_, 1e-9)
+        v_ = np.maximum(hH - gas["w"], 0.0)
+        rho_N = m.gas_density_normal(x_, y_, gas["w"], v_); C = m.gas_specific_heat(gas["T"], x_, y_, gas["w"], v_)[0]
         # ---- 3. pressure and gas flow field (Yagi)
-        Pf, Fz, Frad, nflux = pressure_field(P, cols, Qs, A, S, edges, Ftot, nflux=nflux, inner=30 if it == 0 else 8)
+        perm = lambda nf: cell_perm(P, nf if nf is not None else np.maximum(Fcell / Acell, 1.0), rho_N, gas["T"], gas["P"], fo, fcz, fdr)
+        Pf, Fz, Frad, nflux = pressure_field(P, edges, Z, Acell, S, Ftot, perm, nflux=nflux, inner=30 if it == 0 else 8)
         Fin = np.maximum(Fz[:, -1] - S[:, -1] * h / 2, 1e-6)
-        g_new = Fin / Fin.sum(); g = 0.5 * g + 0.5 * g_new; g = g / g.sum()
         Fn = np.empty((nr, N)); Fn[:, 0] = Fz[:, 0]; Fn[:, -1] = Fz[:, -1]; Fn[:, 1:-1] = 0.5 * (Fz[:, :-1] + Fz[:, 1:])
         Fcell = relax * np.maximum(Fn, 1e-3 * np.abs(Fn).mean()) + (1 - relax) * Fcell
         gas["P"] = relax * Pf + (1 - relax) * gas["P"]
         # ---- 4. gas composition and enthalpy on the grid (upwind finite volumes)
         links = _transport(Fz, Frad, Fin, np.zeros((nr, N)), np.zeros(nr))
-        inflow = links[3]; Scell = S * hj[None, :]; out = np.maximum(inflow + Scell, 1e-9)
-        bx = np.array([st[2]["x1"] for st in setups]); bw = np.array([st[2]["w1"] for st in setups])
-        bT = np.array([st[2]["Tm"] for st in setups])
+        out = np.maximum(links[3] + S * hj[None, :], 1e-9)
         def solve(src, bval, extra=None):
             b = src.copy(); b[:, -1] += Fin * bval
             return _solve_scalar(links, out, extra, b)
-        prodCO = 22.4 * V * (-R1 + R3 + 2 * rt["R2"] + rt["R6"] - rt["R7"] + 2 * rt["R8"])
-        prodCO2 = 22.4 * V * (R1 - rt["R2"] + rt["R4"] + rt["R7"])
-        x_new = np.clip(solve(prodCO, bx), 0, 1); y_new = np.clip(solve(prodCO2, np.zeros(nr)), 0, 1)
+        R1, R3 = cell["R1"], cell["R3"]
+        prodCO = 22.4 * V * (-R1 + R3 + 2 * cell["R2"] + cell["R6"] - cell["R7"] + 2 * cell["R8"])
+        prodCO2 = 22.4 * V * (R1 - cell["R2"] + cell["R4"] + cell["R7"])
+        x_new = np.clip(solve(prodCO, np.full(nr, rwA["x1"])), 0, 1); y_new = np.clip(solve(prodCO2, np.zeros(nr)), 0, 1)
         if wgs:
-            prodH2 = 22.4 * V * (-rt["R5"] + rt["R6"] + rt["R7"])
-            w_new = np.clip(solve(prodH2, bw), 0, 1)
-        # enthalpy per Nm3 e = rho_N C T; gas -> solid K3 (T - t), wall loss to the wall cells of each column
-        rC = rt["rho_N"] * rt["C"]
-        K3 = np.array([6.0 * (1 - Q["eps"]) / (Q["phi_p"] * Q["dp"]) for Q in Qs])[:, None] * rt["hp"] * V
+            w_new = np.clip(solve(22.4 * V * (-cell["R5"] + cell["R6"] + cell["R7"]), np.full(nr, rwA["w1"])), 0, 1)
+        rC = rho_N * C
         fw = float(P.get("wall_loss_solid", 0.0))
-        Kw = np.array([[np.pi * m.diameter(z, Qs[i]["geo"]) * ctxs[i]["U"] for z in Z] for i in range(nr)]) * hj[None, :] * (1 - fw)
-        src_e = K3 * sol["t"] + Kw * P["Twe"] + rt["q4g"] * V
-        e = solve(src_e, rt["rho_N"][:, -1] * rt["C"][:, -1] * bT, extra=(K3 + Kw) / rC)
+        Kw = np.zeros((nr, N)); Kw[-1] = 2 * np.pi * Rz * U * hj * (1 - fw)              # wall loss: wall cells only
+        e = solve(K3t * V + Kw * P["Twe"] + cell["q4g"] * V, rC[:, -1] * rwA["Tm"], extra=(K3c * V + Kw) / rC)
         T_new = e / rC
         dT_abs = np.abs(T_new - gas["T"]); change = float(dT_abs.max()); where = np.unravel_index(int(dT_abs.argmax()), dT_abs.shape)
         gas["T"] = relax * T_new + (1 - relax) * gas["T"]
         gas["x"] = relax * x_new + (1 - relax) * gas["x"]; gas["y"] = relax * y_new + (1 - relax) * gas["y"]
-        gas["w"] = relax * w_new + (1 - relax) * gas["w"] if wgs else rt["w"]
+        if wgs: gas["w"] = relax * w_new + (1 - relax) * gas["w"]
         # ---- bookkeeping, convergence
-        top = np.maximum(Fz[:, 0], 0)                  # share of the gas that leaves the top in another column than it entered
+        top = np.maximum(Fz[:, 0], 0)
         lateral = float(0.5 * np.sum(np.abs(top / top.sum() - Fin / Fin.sum())))
-        Ft0 = np.maximum(Fz[:, 0], 0); T0 = float(np.sum(Ft0 * gas["T"][:, 0]) / Ft0.sum())
+        T0 = float(np.sum(top * gas["T"][:, 0]) / top.sum())
         T_hist.append(gas["T"].copy())
         drift = float(np.mean(np.abs(T_hist[-1] - T_hist[-1 - window]))) if it >= window else np.inf
-        hist.append(dict(sweep=it, change_T=change, T0=T0, x0=float(np.sum(Ft0 * gas["x"][:, 0]) / Ft0.sum()),
-                         y0=float(np.sum(Ft0 * gas["y"][:, 0]) / Ft0.sum()), dp=float(Pf[0, -1] - P["P0"]),
-                         lateral=lateral, drift=drift, at_col=int(where[0]), at_z=float(Z[where[1]]), z_melt=float(np.mean([c["z_melt"] for c in info]))))
-        grid = dict(edges=edges, r_mid=mid, Z=Z, P=Pf, Fz=Fz, Frad=Frad, Fn=Fcell, Fin=Fin, S=S, A=A, lateral=lateral,
-                    dp=float(Pf[0, -1] - P["P0"]))
+        hist.append(dict(sweep=it, change_T=change, T0=T0, x0=float(np.sum(top * gas["x"][:, 0]) / top.sum()),
+                         y0=float(np.sum(top * gas["y"][:, 0]) / top.sum()), dp=float(Pf[0, -1] - P["P0"]),
+                         lateral=lateral, drift=drift, at_col=int(where[0]), at_z=float(Z[where[1]]),
+                         z_melt=float(np.mean([c["z_melt"] for c in tinfo]))))
+        g_ = Fin / Fin.sum()
+        grid = dict(edges=edges, r_mid=mid, Z=Z, P=Pf, Fz=Fz, Frad=Frad, Fn=Fcell, Fin=Fin, S=S, A=Acell, lateral=lateral,
+                    dp=float(Pf[0, -1] - P["P0"]), dead=dead, fo=fo, fcz=fcz, fdr=fdr, xi_tubes=xi, A_tubes=At,
+                    psi_solid=sf["psi"], Fs_down=sf["Fd"], Fs_out=sf["Fr"], Fs_node=sf["Fn"], method="v8.3")
         if verbose and (it % 10 == 0):
             print(f"  grid sweep {it:3d}: change {change:6.1f} K, drift {drift:6.2f} K | T0 {T0:6.1f} K | dp {grid['dp']:6.0f} | "
-                  f"sideways {100 * lateral:4.1f} % | max change col {where[0]} z {Z[where[1]]:.2f} | {time.time() - tic:5.0f} s")
+                  f"gas changing column {100 * lateral:4.1f} % | max change col {where[0]} z {Z[where[1]]:.2f} | {time.time() - tic:5.0f} s")
         report(dict(grid_sweep=it, n=nr, row=hist[-1]))
-        # hearth: pig composition and hearth gas back to the shaft
         if P.get("hearth", True) and it >= window and (it % hearth_every == 0):
-            res_cols = [_column_result(Qs[i], ctxs[i], *setups[i], Z, gas, sol, i, info, hist, False, 0.0) for i in range(nr)]
-            tmp = bf2d.composite(P, res_cols, a); tmp.update(dim="2D", rings=res_cols)
+            cols = _columns(P, nr, ore_f, a, edges, Z, gas, solt, ov, covered, RT["phi"], tinfo, hist, False, 0.0, Fcell)
+            tmp = bf2d.composite(P, cols, a); tmp.update(dim="2D", rings=cols)
             hres = bh.hearth_for(P, tmp, "analyse")
             bh.couple(P, hres, relax=0.7 if P.get("heat_method") == "coupled" else 1.0)
         if drift < drift_tol and it >= 2 * window:
             conv = True
             break
-    # ---- result in the form of the ring model
     sec = time.time() - tic
-    res_cols = [_column_result(Qs[i], ctxs[i], *setups[i], Z, gas, sol, i, info, hist, conv, sec) for i in range(nr)]
-    res = bf2d.composite(P, res_cols, a)
-    res["F"] = sum(r["F"] for r in res_cols)
+    cols = _columns(P, nr, ore_f, a, edges, Z, gas, solt, ov, covered, RT["phi"], tinfo, hist, conv, sec, Fcell)
+    res = bf2d.composite(P, cols, a)
+    res["F"] = sum(r["F"] for r in cols)
     if P.get("hearth", True):
-        tmp = dict(res); tmp.update(dim="2D", rings=res_cols)
+        tmp = dict(res); tmp.update(dim="2D", rings=cols)
         hres = bh.hearth_for(P, tmp, "analyse")
-    res.update(dim="2D", method="yagi_grid", gas_flow="grid", rings=res_cols, area_share=a, gas_share=g, ore_factor=ore_f,
+    grid["tubes"] = dict(xi_centre=xic, t=solt["t"].copy(), fs=solt["fs"].copy(), z_melt=[c["z_melt"] for c in tinfo],
+                         z_melt_end=[c["z_melt_end"] for c in tinfo])
+    res.update(dim="2D", method="yagi_grid", gas_flow="grid", rings=cols, area_share=a, gas_share=g_, ore_factor=ore_f,
                charging=chg, r_out=edges[1:], r_mid=mid, split_history=hist, profile=P.get("oc_profile", "uniform"),
                strength=P.get("oc_strength", 0.2), stopped=stop[0], workers=1, split_converged=conv,
                seconds_total=sec, mode="analyse", grid=grid, history=pd.DataFrame(hist))
     if hres is not None:
         res["hearth"] = hres
     return res
+
+
+def _columns(P, nr, ore_f, a, edges, Z, gas, solt, ov, covered, phi_t, tinfo, hist, conv, sec, Fcell):
+    """Results per grid column (gas of the column cells, solids from the stream tubes that cross them)."""
+    N = len(Z); cov = np.maximum(covered, 1e-12); has = covered > 1e-6
+    sol = {}
+    for q in m.SOLID_KEYS:
+        v = np.einsum("kij,kj->ij", ov, solt[q]) / cov
+        sol[q] = np.where(has, v, solt[q][0][None, :])           # dead zone cells: the innermost tube at that height
+    mel = np.where(has, np.einsum("kij,kj->ij", ov, phi_t) / cov, 1.0)
+    endi = np.array([(Z >= c["z_melt_end"]).astype(float) for c in tinfo])
+    end = np.where(has, np.einsum("kij,kj->ij", ov, endi) / cov, 0.0)
+    H = float(Z[-1]); cols = []
+    for i in range(nr):
+        Q = bf2d.ring_parameters(P, i, nr, ore_f, a, edges=(edges[i], edges[i + 1]))
+        mb, Ws, rw, ctx = _setup(Q, min(sol["t"][i, -1], 2300.0))
+        zm = float(Z[np.argmax(mel[i] >= 0.5)]) if np.any(mel[i] >= 0.5) else H + 1.0
+        ze = float(Z[np.argmax(end[i] >= 0.5)]) if np.any(end[i] >= 0.5) else H + 1.0
+        info = [None] * nr; info[i] = dict(z_melt=zm, z_melt_end=ze, m_end=float(mel[i, -1]))
+        base_car = (0.79 - Q["O2_enrich"]) * 60.0 * Q["Fb"] + ctx["_phiH0"]
+        car = np.maximum(Fcell[i], 1e-6) * (1 - gas["x"][i] - gas["y"][i]) / base_car
+        Q["_xf"] = dict(Z=Z.copy(), c=np.clip(car, 0.02, 50.0), Lin=np.zeros(N), Td=gas["T"][i], xd=gas["x"][i], yd=gas["y"][i],
+                        wd=gas["w"][i], Fb0=Q["Fb"])
+        cols.append(_column_result(Q, ctx, mb, Ws, rw, Z, gas, sol, i, info, hist, conv, sec))
+    return cols
 
 
 def solve_yagi_estimate(P, callback=None, verbose=True, **solver):

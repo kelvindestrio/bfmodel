@@ -68,7 +68,12 @@ GEOMETRY_D = complete_geometry(dict(L_throat=1.85, D_throat=7.2, D_belly=10.8, D
                                     L_shaft=19.15, L_belly=2.7, L_bosh=3.34, L_below_bosh=0.86))
 
 def diameter(z, geo):
-    """Inner diameter D_z (m) at depth z (m).   [PAPER Fig. 5; formula below Eq. 76]"""
+    """Inner diameter D_z (m) at depth z (m).   [PAPER Fig. 5; formula below Eq. 76]
+    v8.3: a solid stream tube of the Yagi grid model carries its own area profile geo["_A"] = (Z, A); its diameter is
+    then that of a circle with the same area."""
+    if "_A" in geo:
+        Zs, As = geo["_A"]
+        return float(np.sqrt(4.0 * np.interp(z, Zs, As) / np.pi))
     if z <= geo["L_throat"]:                     # straight throat
         return geo["D_throat"]
     if z <= geo["z_belly_top"]:                  # shaft: linear widening
@@ -215,7 +220,9 @@ def _base_parameters(furnace="A"):
              raceway_zone=0.3,        # m  v8 yagi: height above the tuyeres kept as open coke (raceway)
              yagi_iter=14,            # v8 yagi: most rounds of ring model <-> 2-D gas flow
              n_cols=16,               # v8.1 2-D grid (Yagi 1982): number of equal-width columns, centre -> wall
-             band_relax=0.25, source_relax=0.5)   # v8.1 grid: under-relaxation of the melting band and the reaction sources
+             band_relax=0.25, source_relax=0.5,
+             layers=True,             # v8.3 grid: ore and coke layers in every cell (False: mixed bed)
+             deadman=True, dm_radius=0.5, dm_height=3.0)   # v8.3 grid: dead zone at the bottom centre (r/R, m)   # v8.1 grid: under-relaxation of the melting band and the reaction sources
     # ---- 6. model switches (default = pure 1967) ----
     P.update(k2_A=2.99e13, k2_E=80000.0,        # solution-loss k2, Eq. 25  (Paper 4: 1e12, 59000)
              pressure_in_rates=False,           # 1967: 273 x / 22.4 t ; Paper 4: x P' 273 / 22.4 t
