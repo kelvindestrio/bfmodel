@@ -3,6 +3,13 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.4 (2026-12-28) — hearth in the 2-D plots
+- Every 2-D map (temperatures, reduction, cohesive-zone zoom, the Yagi gas flow sheet and the mesh sheet) now shows the
+  whole furnace: the hearth is drawn to scale below the tuyeres, with the coke bed, the slag and the hot metal of the
+  hearth pool and the tuyeres. On temperature maps the hearth uses the same colour scale: hot metal and slag at their
+  temperatures from the hearth model (well-mixed pool), the coke bed at the temperature of the dripping liquid.
+  Works for the 2-D ring and the 2-D grid models.
+
 ## 8.3 (2026-12-28) — Yagi grid closer to Yagi (1982): layers, solid flow, mesh plots
 - **Ore and coke layers in every cell** of the shaft, not only in the melting band. Each charge lays a coke layer and
   then an ore layer with the burden surface shape of the charging model; the layers move down with the solids, so

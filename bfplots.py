@@ -506,7 +506,8 @@ def plot_2d(fig, res):
             _iso(ax, xx, zz, img, lev, fmt, col)
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
         ax.plot(cx, cz, color=CZ_COL, lw=1.6)
-        ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(lab, fontsize=10)
+        hb = _hearth_2d(ax, res, im, key)
+        ax.set_ylim(hb + 0.2, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(lab, fontsize=10)
         ax.set_xlabel("radius (m)")
         if i == 0: ax.set_ylabel("depth below stock line (m)")
         else: ax.tick_params(labelleft=False)
@@ -524,8 +525,9 @@ def plot_2d(fig, res):
     ax.fill(cx, cz, facecolor=(0.6, 1.0, 0.24, 0.12), edgecolor=CZ_COL, lw=2.0)
     ax.plot(lx, lz, color=CZ_COL, lw=1.2, ls="--")
     ax.plot(r2, zz2, color=TH["outline"], lw=1.2); ax.plot(-r2, zz2, color=TH["outline"], lw=1.2)
-    ax.set_ylim(H, z0); ax.set_aspect("auto"); ax.grid(False); ax.set_xlabel("radius (m)")
-    ax.set_title("cohesive zone, zoom (solid t, stretched)", fontsize=10)
+    hb = _hearth_2d(ax, res, im, "t")
+    ax.set_ylim(hb + 0.2, z0); ax.set_aspect("auto"); ax.grid(False); ax.set_xlabel("radius (m)")
+    ax.set_title("cohesive zone and hearth, zoom (solid t, stretched)", fontsize=10)
     cb = fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02); cb.ax.tick_params(labelsize=7.5)
     # profiles along the radius
     rm = res["r_mid"]; rings = res["rings"]; sm = [m.summary(rr) for rr in rings]
@@ -558,6 +560,45 @@ def plot_2d(fig, res):
                Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)"),
                Line2D([], [], color=CZ_COL, lw=1.2, ls="--", label="melting starts")]
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
+
+
+# ----------------------------------------------------------------------------- v8.4: the hearth below the 2-D maps
+def _hearth_2d(ax, res, im=None, kind=None):
+    """Draw the hearth under a 2-D map (to scale): coke bed, slag and hot metal of the hearth pool, the tuyeres.
+    kind 'T' / 't': temperature map -> the hearth is coloured with the same colour scale (well-mixed pool: one
+    temperature for the metal, one for the slag, the coke bed at the temperature of the dripping liquid).
+    Otherwise neutral colours. Returns the new bottom depth."""
+    from matplotlib.patches import Rectangle, Ellipse
+    P = res["P_used"]; geo = P["geo"]; H = geo["H"]; hd = float(P.get("hearth_depth", 3.0)); ll = float(P.get("liquid_level", 1.5))
+    Rh = geo["D_hearth"] / 2; h = res.get("hearth") or {}; slag = min(0.5, ll / 3)
+    temp = kind in ("T", "t") and im is not None and h.get("T_hm") is not None
+    col = (lambda v: im.cmap(im.norm(v))) if temp else None
+    c_bed = col(h.get("t_in", h["T_hm"])) if temp else TH["fill2"]
+    c_slag = col(h.get("T_slag", h["T_hm"])) if temp else "#E8C77A"
+    c_met = col(h["T_hm"]) if temp else "#6F7A8B"
+    ax.add_patch(Rectangle((-Rh, H), 2 * Rh, hd - ll, facecolor=c_bed, edgecolor="none", zorder=1))
+    ax.add_patch(Rectangle((-Rh, H + hd - ll), 2 * Rh, slag, facecolor=c_slag, edgecolor="none", zorder=1))
+    ax.add_patch(Rectangle((-Rh, H + hd - ll + slag), 2 * Rh, ll - slag, facecolor=c_met, edgecolor="none", zorder=1))
+    yy = np.arange(H + 0.25, H + hd - ll - 0.1, 0.4); xs = np.arange(-Rh + 0.25, Rh - 0.1, 0.4)
+    if len(yy) and len(xs):
+        X, Y = np.meshgrid(xs, yy); ax.plot(X.ravel(), Y.ravel(), "o", ms=1.3, color=(0.2, 0.2, 0.2, 0.35), zorder=2)
+    for zl in (H + hd - ll, H + hd - ll + slag):                    # coke bed | slag | hot metal
+        ax.plot([-Rh, Rh], [zl, zl], color=(0, 0, 0, 0.45), lw=0.6, zorder=3)
+    ax.plot([-Rh, -Rh, Rh, Rh], [H, H + hd, H + hd, H], color=TH["outline"], lw=1.2, zorder=3)
+    ax.plot([-Rh - 0.6, Rh + 0.6], [H, H], color=TH["outline"], lw=0.6, ls=":", zorder=3)
+    for sgn in (-1, 1):
+        ax.add_patch(Ellipse((sgn * (Rh - 0.45), H), 0.9, 0.45, facecolor="#F4B98F", edgecolor="none", zorder=4))
+        ax.plot([sgn * Rh, sgn * (Rh + 0.6)], [H, H], color=TH["outline"], lw=3, solid_capstyle="butt", zorder=4)
+    if h.get("T_hm") is not None:
+        lab = dict(fontsize=7, ha="center", va="center", zorder=5)
+        txt = lambda v, d: "white" if (not temp or sum(im.cmap(im.norm(v))[:3]) < 1.6) else "black"
+        ax.text(0, H + hd - ll + slag + (ll - slag) / 2, f"hot metal {h['T_hm']:.0f} K" if temp else
+                f"hot metal  C {h['C']:.1f} · Si {h['Si']:.2f} %", color=txt(h["T_hm"], 0), **lab)
+        ax.text(0, H + hd - ll + slag / 2, f"slag {h.get('T_slag', h['T_hm']):.0f} K" if temp else "slag",
+                color=txt(h.get("T_slag", h["T_hm"]), 0) if temp else "black", **lab)
+        ax.text(0, H + (hd - ll) / 2, "coke bed (hearth)", color=txt(h.get("t_in", h["T_hm"]), 0) if temp else TH["muted"], **lab)
+    xl = ax.get_xlim(); ax.set_xlim(min(xl[0], -Rh - 0.8), max(xl[1], Rh + 0.8))
+    return H + hd
 
 
 # ----------------------------------------------------------------------------- v8.3: drawing on the grid mesh
@@ -617,8 +658,9 @@ def plot_mesh_structure(fig, res):
     nr = len(mid); R = np.array([m.diameter(z, geo) / 2 for z in Z]); zz, r = outline(geo, 300)
     X, ZZ = _grid_mesh(res); Xs, Zs, psi = _streamfunction(res)
     gs = fig.add_gridspec(1, 4, wspace=0.28, left=0.04, right=0.99, top=0.88, bottom=0.14)
-    def frame(ax, title, first=False, ylim=(H, 0)):
+    def frame(ax, title, first=False, ylim=None):
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
+        hb = _hearth_2d(ax, res); ylim = ylim or (hb + 0.2, 0)
         ax.set_ylim(*ylim); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10); ax.set_xlabel("radius (m)")
         if first: ax.set_ylabel("depth below stock line (m)")
     # (a) mesh and what each cell is
@@ -730,12 +772,13 @@ def plot_gas_flow(fig, res):
     uz, ur = _gas_velocity(res); speed = np.hypot(uz, ur)
     T = np.array([rr["T"] for rr in rings]); eta = 100 * np.array([rr["y"] / np.maximum(rr["x"] + rr["y"], 1e-9) for rr in rings])
     levels = np.linspace(0.1, 0.9, 9)
-    def frame(ax, title, first=False):
+    def frame(ax, title, first=False, im=None, kind=None):
         _mesh_lines(ax, res, every=8)
         if "dead" in g: _dead_outline(ax, res)
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
         ax.plot(cx, cz, color=CZ_COL, lw=1.6)
-        ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10)
+        hb = _hearth_2d(ax, res, im, kind)
+        ax.set_ylim(hb + 0.2, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10)
         ax.set_xlabel("radius (m)")
         if first: ax.set_ylabel("depth below stock line (m)")
         else: ax.tick_params(labelleft=False)
@@ -755,7 +798,7 @@ def plot_gas_flow(fig, res):
     # (b) gas temperature + stream lines
     ax = fig.add_subplot(gs[0, 1])
     im = ax.pcolormesh(X, ZZ, _mirror_cells(T), cmap="inferno", shading="flat", rasterized=True); lines(ax, ISO_COL, 0.9)
-    frame(ax, "gas temperature and gas stream lines"); bar(ax, im, "K")
+    frame(ax, "gas temperature and gas stream lines", im=im, kind="T"); bar(ax, im, "K")
     # (c) velocity with direction
     ax = fig.add_subplot(gs[0, 2])
     im = ax.pcolormesh(X, ZZ, _mirror_cells(speed), cmap="viridis", shading="flat", rasterized=True)
