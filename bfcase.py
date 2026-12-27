@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "6.1"
+APP_VERSION = "6.2"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -93,9 +93,9 @@ DIST_FIELDS = {
     "Burden distribution along the radius (2-D only)": [
         ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 16, 1, "Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
         ("oc_strength", "Strength of the ore/coke profile", "%", 100, 0, 0, 60, 5, "How much the ore share of the centre and wall rings differs from the mean."),
-        ("wall_layer", "Wall heat loss taken by the outer", "m", 1, 2, 0.1, 4.0, 0.1,
-         "The wall heat loss is shared (by area) by the rings within this distance of the wall. A fixed thickness keeps "
-         "the result the same whatever the number of rings."),
+        ("wall_layer", "Wall heat loss fades over", "m", 1, 2, 0.1, 4.0, 0.1,
+         "v6.2: the wall heat loss per m² fades exponentially with the distance from the wall over this length (at the "
+         "belly), so it changes smoothly from ring to ring and does not depend on the number of rings."),
         ("t_soften", "Softening starts at (top of cohesive zone)", "K", 1, 0, 1073, 1673, 10,
          "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
     ],

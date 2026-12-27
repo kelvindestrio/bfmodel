@@ -3,6 +3,12 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 6.2 (2026-12-27)
+- **Smooth wall heat loss in 2-D.** The wall loss per m² now fades exponentially with the distance from the wall
+  (decay length = "Wall heat loss fades over", 1 m at the belly), instead of being spread evenly over a 1 m layer.
+  This removes the artificial jump at r/R ≈ 0.8 in the top gas temperature, CO utilisation and cohesive zone, and
+  stays independent of the number of rings. The old rule is kept as wall_loss_shape = "layer".
+
 ## 6.1 (2026-12-27)
 - **Cleaner 2-D plot**: isotherms in cyan (visible on dark and bright colours) and labelled only every 200 K (zoom:
   100 K); lines of equal ore reduction white with a dark edge; cohesive zone as a green outline instead of hatching;

@@ -41,12 +41,18 @@ def ore_factors(n, profile="uniform", strength=0.2):
 
 
 def wall_share(P, k, n):
-    """Share of the wall heat loss taken by ring k: the loss is spread (by area) over a wall layer of fixed thickness
-    (P['wall_layer'] m at the belly), so the result does not depend on how many rings are used."""
-    rl = max(0.0, 1.0 - float(P.get("wall_layer", 1.0)) / (P["geo"]["D_belly"] / 2))
+    """Share of the wall heat loss taken by ring k of n equal-area rings.
+    v6.2 default ("fade"): the loss per unit area fades exponentially with the distance from the wall,
+    w(r) ~ exp(-(R - r) / lambda), lambda = P['wall_layer'] m at the belly. Smooth across the rings and independent of
+    how many rings are used. "layer" (v6.0-6.1): spread evenly over a wall layer of that thickness (gives a step)."""
+    R = P["geo"]["D_belly"] / 2; lam = max(float(P.get("wall_layer", 1.0)), 1e-3) / R
     r_in, r_out = np.sqrt(k / n), np.sqrt((k + 1) / n)
-    overlap = max(0.0, r_out ** 2 - max(r_in, rl) ** 2)
-    return overlap / (1.0 - rl ** 2)
+    if P.get("wall_loss_shape", "fade") == "layer":
+        rl = max(0.0, 1.0 - lam)
+        overlap = max(0.0, r_out ** 2 - max(r_in, rl) ** 2)
+        return overlap / (1.0 - rl ** 2)
+    F = lambda x: 2 * lam * (np.exp((x - 1.0) / lam) * (x - lam) + lam * np.exp(-1.0 / lam))   # integral of w 2 rho drho
+    return float((F(r_out) - F(r_in)) / F(1.0))
 
 
 def ring_parameters(P, k, n, ore_f, gas_share):
