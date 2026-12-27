@@ -122,7 +122,7 @@ def layer_ore_fraction(P, edges, Z, sf, ore_f, sub=4):
     descent); the ore share along the radius follows the burden profile of the run."""
     import bfcharge
     nr, N = sf["A"].shape; geo = P["geo"]; Rt = geo["D_throat"] / 2; mid = 0.5 * (edges[1:] + edges[:-1])
-    cp = bfcharge.profile_for(P); T_per = float(cp["mean_thickness"])
+    cp = bfcharge.profile_for(P); T_per = float(cp["mean_thickness"]) * float(P.get("layer_scale", 1.0))
     s0 = float(np.max(cp["surface"])) - np.asarray(cp["surface"])               # depth of the surface below its top
     vol = P["bed_volumes"]; tot = sum(vol.values())
     v_ore = sum(vol.get(k, 0.0) for k in bf2d.ORE_VOLS) / tot
@@ -149,7 +149,7 @@ def layer_ore_fraction(P, edges, Z, sf, ore_f, sub=4):
     return fo
 
 
-def cell_perm(P, n_mag, rho_N, T, Pk, fo, fcz, fdr):
+def cell_perm(P, n_mag, rho_N, T, Pk, fo, fcz, fdr, f_soft=None):
     """Yagi's a0 = |G| / |grad p| from Ergun's equation in every cell (vectorial form, Eq. 1): ore and coke layers
     inside a cell are in series upward and side by side sideways; the ore part is lumpy, cohesive (voidage
     cz_voidage) or already dripped (coke)."""
@@ -157,8 +157,11 @@ def cell_perm(P, n_mag, rho_N, T, Pk, fo, fcz, fdr):
     def one(e, dp):
         G = rho_N * np.maximum(n_mag, 1e-6); Re = dp * G / mu; Jk = 1.75 + 150.0 * (1 - e) / Re
         return n_mag / np.maximum(Jk * (1 - e) * G ** 2 / (m.GC * e ** 3 * dp * rho), 1e-12)
-    a_ol = one(float(P.get("eps_ore", eps)), P["dp_ore"]); a_c = one(float(P.get("eps_coke", eps)), P["dc"])
-    a_oc = one(float(P.get("cz_voidage", 0.10)), P["dp_ore"])
+    e_ore = float(P.get("eps_ore", eps)); e_cz = float(P.get("cz_voidage", 0.10))
+    if f_soft is not None:                                   # v8.5: ore layers close gradually while they soften
+        e_ore = e_ore - (e_ore - e_cz) * np.clip(f_soft, 0.0, 1.0)
+    a_ol = one(e_ore, P["dp_ore"]); a_c = one(float(P.get("eps_coke", eps)), P["dc"])
+    a_oc = one(e_cz, P["dp_ore"])
     fm = np.clip(1.0 - fcz - fdr, 0.0, 1.0)
     ore_z = 1.0 / (fm / a_ol + fcz / a_oc + fdr / a_c); ore_r = fm * a_ol + fcz * a_oc + fdr * a_c
     az = 1.0 / (fo / ore_z + (1 - fo) / a_c); ar = fo * ore_r + (1 - fo) * a_c
@@ -319,7 +322,7 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
         for k in solt: solt[k][i] = np.interp(Z, src["Z"], src[k])
         tinfo.append(dict(z_melt=float(src["z_melt"]), z_melt_end=float(src["z_melt_end"]), m_end=float(src.get("melted_fraction", 1.0))))
     Fcell = (np.outer(a, np.interp(Z, base["Z"], base["F"])) if start is None else np.array(start["grid"]["Fn"]))
-    nflux = None; rt_old = None; hist = []; T_hist = []; conv = False; hres = None; grid = None
+    nflux = None; rt_old = None; t_perm = None; hist = []; T_hist = []; conv = False; hres = None; grid = None
     wgs = bool(P.get("wgs_rate")); g = a.copy()
     rkeys = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "q4g")
     for it in range(max_iter):
@@ -363,6 +366,12 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
         fdr_t = np.clip(np.array([part(c["z_melt_end"], 1e9) for c in tinfo]) + part(zr, 1e9)[None, :], 0, 1)
         fcz = np.einsum("kij,kj->ij", ov, fcz_t); fdr = np.clip(np.einsum("kij,kj->ij", ov, fdr_t) + (1 - covered), 0, 1 - fcz)
         S = 22.4 * Acell * (cell["R2"] + cell["R3"] + cell["R4"] + cell["R6"] + 2 * cell["R8"])
+        f_soft = None
+        if P.get("cz_mode", "graded") == "graded":           # v8.5: cohesive zone from softening (t_soften) to melting
+            t_cell = np.where(covered > 1e-6, np.einsum("kij,kj->ij", ov, solt["t"]) / np.maximum(covered, 1e-12), 0.0)
+            t_perm = t_cell if t_perm is None else t_perm + float(P.get("band_relax", 0.25)) * (t_cell - t_perm)
+            ts_, tm_ = float(P.get("t_soften", 1373.0)), float(P["t_melt"])
+            f_soft = np.clip((t_perm - ts_) / max(tm_ - ts_, 1.0), 0.0, 1.0)
         # gas properties in every cell
         x_, y_ = gas["x"], np.maximum(gas["y"], 0.0); hH = hrat * (1 - x_ - y_)
         if not wgs:
@@ -370,7 +379,7 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
         v_ = np.maximum(hH - gas["w"], 0.0)
         rho_N = m.gas_density_normal(x_, y_, gas["w"], v_); C = m.gas_specific_heat(gas["T"], x_, y_, gas["w"], v_)[0]
         # ---- 3. pressure and gas flow field (Yagi)
-        perm = lambda nf: cell_perm(P, nf if nf is not None else np.maximum(Fcell / Acell, 1.0), rho_N, gas["T"], gas["P"], fo, fcz, fdr)
+        perm = lambda nf: cell_perm(P, nf if nf is not None else np.maximum(Fcell / Acell, 1.0), rho_N, gas["T"], gas["P"], fo, fcz, fdr, f_soft)
         Pf, Fz, Frad, nflux = pressure_field(P, edges, Z, Acell, S, Ftot, perm, nflux=nflux, inner=30 if it == 0 else 8)
         Fin = np.maximum(Fz[:, -1] - S[:, -1] * h / 2, 1e-6)
         Fn = np.empty((nr, N)); Fn[:, 0] = Fz[:, 0]; Fn[:, -1] = Fz[:, -1]; Fn[:, 1:-1] = 0.5 * (Fz[:, :-1] + Fz[:, 1:])
@@ -409,7 +418,8 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
                          z_melt=float(np.mean([c["z_melt"] for c in tinfo]))))
         g_ = Fin / Fin.sum()
         grid = dict(edges=edges, r_mid=mid, Z=Z, P=Pf, Fz=Fz, Frad=Frad, Fn=Fcell, Fin=Fin, S=S, A=Acell, lateral=lateral,
-                    dp=float(Pf[0, -1] - P["P0"]), dead=dead, fo=fo, fcz=fcz, fdr=fdr, xi_tubes=xi, A_tubes=At,
+                    dp=float(Pf[0, -1] - P["P0"]), dead=dead, fo=fo, fcz=fcz, fdr=fdr,
+                    f_soft=(f_soft if f_soft is not None else np.zeros_like(fo)), xi_tubes=xi, A_tubes=At,
                     psi_solid=sf["psi"], Fs_down=sf["Fd"], Fs_out=sf["Fr"], Fs_node=sf["Fn"], method="v8.3")
         if verbose and (it % 10 == 0):
             print(f"  grid sweep {it:3d}: change {change:6.1f} K, drift {drift:6.2f} K | T0 {T0:6.1f} K | dp {grid['dp']:6.0f} | "
@@ -481,3 +491,46 @@ def solve_yagi_estimate(P, callback=None, verbose=True, **solver):
     res.update(mode="estimate", estimate_1d=dict(W_ore=P2["W_ore"], W_coke=P2["W_coke"], outer=r1.get("outer")),
                outer=r1.get("outer"))
     return res
+
+
+def export_raw(res, prefix):
+    """Save the raw values of a grid run for re-plotting later: <prefix>.npz (all arrays of the mesh, the columns
+    and the stream tubes), <prefix>_cells.csv (one row per cell) and <prefix>_info.json (inputs, results, units)."""
+    import json
+    g = res["grid"]; rings = res["rings"]; nr, N = np.asarray(g["P"]).shape; Z = np.asarray(g["Z"])
+    geo = res["P_used"]["geo"]; R = np.array([m.diameter(z, geo) / 2 for z in Z])
+    cellkeys = ["T", "t", "x", "y", "w", "v", "fs", "fl", "fc", "fsi", "rhob", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
+                "rho_N", "u_gas"]
+    arr = {f"cell_{k}": np.array([r[k] for r in rings]) for k in cellkeys if k in rings[0]}
+    for k, v in g.items():
+        if isinstance(v, np.ndarray) or isinstance(v, (list, tuple)) and len(v) and np.ndim(v) > 0:
+            try: arr[f"grid_{k}"] = np.asarray(v, dtype=float)
+            except Exception: pass
+    for k, v in g.get("tubes", {}).items():
+        arr[f"tube_{k}"] = np.asarray(v, dtype=float)
+    arr["R_wall"] = R; arr["r_mid_m"] = np.outer(np.asarray(g["r_mid"]), R)
+    np.savez_compressed(prefix + ".npz", **arr)
+    rows = []
+    for i in range(nr):
+        for j in range(N):
+            d = {"column": i + 1, "r/R": float(g["r_mid"][i]), "r (m)": float(g["r_mid"][i] * R[j]), "z (m)": float(Z[j]),
+                 "pressure (kgf/m2)": float(g["P"][i][j]), "gas up (Nm3/hr)": float(g["Fn"][i][j]),
+                 "gas outward (Nm3/hr)": float(g["Frad"][i][j]) if i < nr - 1 else 0.0,
+                 "ore share of cell": float(g["fo"][i][j]), "cohesive (melting) share": float(g["fcz"][i][j]),
+                 "softening share": float(np.asarray(g.get("f_soft", np.zeros((nr, N))))[i][j]),
+                 "dead zone": int(np.asarray(g["dead"])[i][j]), "solid down (rel.)": float(g["Fs_node"][i][j])}
+            for k in cellkeys:
+                if k in rings[i]: d[k] = float(rings[i][k][j])
+            rows.append(d)
+    pd.DataFrame(rows).to_csv(prefix + "_cells.csv", index=False)
+    P = res["P_used"]
+    keep = {k: (float(v) if isinstance(v, (int, float, np.floating)) else v) for k, v in P.items()
+            if isinstance(v, (int, float, str, bool, np.floating)) and not k.startswith("_")}
+    info = dict(kpis=[list(x) for x in bf2d.kpis(res)], hearth={k: float(v) for k, v in (res.get("hearth") or {}).items()
+                if isinstance(v, (int, float, np.floating))}, inputs=keep, geometry={k: float(v) for k, v in geo.items()
+                if isinstance(v, (int, float, np.floating))}, nr=nr, N=N,
+                units=dict(T="K", t="K", x="CO mole fraction", y="CO2", w="H2", v="H2O", fs="ore reduction (0-1)",
+                           R1_R8="kmol per m3 bed per hr", pressure="kgf/m2 absolute", gas="Nm3/hr", z="m below stock line"),
+                history=res["history"].to_dict(orient="list") if hasattr(res.get("history"), "to_dict") else None)
+    json.dump(info, open(prefix + "_info.json", "w"), indent=1, default=float)
+    return [prefix + ".npz", prefix + "_cells.csv", prefix + "_info.json"]

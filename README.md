@@ -1,4 +1,4 @@
-# Blast Furnace Model 8.4 (desktop program)
+# Blast Furnace Model 8.5 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 

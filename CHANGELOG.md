@@ -3,6 +3,17 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.5 (2026-12-28) — thicker cohesive zone, Yagi layer voidages, finer mesh
+- **Cohesive zone from softening to melting** (Yagi grid): the ore layers now start to close at the softening
+  temperature (1373 K) and their voidage falls smoothly to 0.10 when melting starts, so the cohesive zone is a thick
+  inverted V (4–6 m) instead of a thin melting band. The softening is under-relaxed so the run stays stable.
+- **Layer voidages of Yagi (1982), Table 2** for the gas flow: ore 0.36, coke 0.45 (inputs). The reactions keep the
+  mixed-bed voidage of the 1-D model.
+- **Layer thickness** input (× one charge) for thicker ore / coke layers, and a finer mesh works (e.g. 32 columns ×
+  301 rows).
+- `bfyagi.export_raw()` saves all raw values of a grid run (npz, one CSV row per cell, JSON with inputs and results)
+  for re-plotting.
+
 ## 8.4 (2026-12-28) — hearth in the 2-D plots
 - Every 2-D map (temperatures, reduction, cohesive-zone zoom, the Yagi gas flow sheet and the mesh sheet) now shows the
   whole furnace: the hearth is drawn to scale below the tuyeres, with the coke bed, the slag and the hot metal of the

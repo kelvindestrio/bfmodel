@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "8.4"
+APP_VERSION = "8.5"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -115,9 +115,16 @@ DIST_FIELDS = {
          "Dead zone (deadman) of coke at the bottom centre that the solids do not pass (Yagi 1982, Fig. 8a). 0 = none."),
         ("dm_height", "Yagi grid: dead zone height above the tuyeres", "m", 1, 1, 0.0, 8.0, 0.1,
          "Height of the dead zone cone above the tuyere level."),
+        ("layer_scale", "Yagi grid: ore + coke layer thickness × charge", "–", 1, 1, 0.5, 4.0, 0.1,
+         "1 = one charge makes one ore and one coke layer (about 1.1 m together for B.F. A). Larger values give thicker "
+         "layers (as if several charges were dumped together) and a clearer zig-zag gas flow."),
+        ("eps_ore", "Yagi grid: voidage of ore layers (gas flow)", "–", 1, 2, 0.2, 0.6, 0.01,
+         "Voidage of the ore layers for the gas resistance only (Yagi 1982, Table 2: 0.36). The reactions keep the mixed-bed voidage."),
+        ("eps_coke", "Yagi grid: voidage of coke layers (gas flow)", "–", 1, 2, 0.2, 0.7, 0.01,
+         "Voidage of the coke layers for the gas resistance only (Yagi 1982, Table 2: 0.45)."),
         ("cz_voidage", "Yagi grid: voidage of softened ore layers", "–", 1, 2, 0.02, 0.36, 0.01,
-         "Only for the 2-D grid (Yagi 1982). In the melting band the ore layers are nearly closed (Yagi 1982, Table 2: 0.10), "
-         "so the gas goes up through them in series and sideways through the open coke layers."),
+         "Only for the 2-D grid (Yagi 1982). From the softening temperature the ore layers close gradually, down to this "
+         "value when melting starts (Yagi 1982, Table 2: 0.10); the gas then goes sideways through the open coke layers."),
     ],
 }
 GAS_FLOWS = {"Same pressure drop, gas straight up (v7)": "split",

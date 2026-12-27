@@ -657,7 +657,7 @@ def plot_mesh_structure(fig, res):
     geo = res["P_used"]["geo"]; H = geo["H"]; Z = np.asarray(g["Z"]); e = np.asarray(g["edges"]); mid = np.asarray(g["r_mid"])
     nr = len(mid); R = np.array([m.diameter(z, geo) / 2 for z in Z]); zz, r = outline(geo, 300)
     X, ZZ = _grid_mesh(res); Xs, Zs, psi = _streamfunction(res)
-    gs = fig.add_gridspec(1, 4, wspace=0.28, left=0.04, right=0.99, top=0.88, bottom=0.14)
+    gs = fig.add_gridspec(1, 5, wspace=0.30, left=0.04, right=0.99, top=0.88, bottom=0.14)
     def frame(ax, title, first=False, ylim=None):
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
         hb = _hearth_2d(ax, res); ylim = ylim or (hb + 0.2, 0)
@@ -666,14 +666,14 @@ def plot_mesh_structure(fig, res):
     # (a) mesh and what each cell is
     ax = fig.add_subplot(gs[0, 0])
     kind = np.clip(np.asarray(g["fo"]), 0, 1)                                  # 0 coke ... 1 ore
-    cz = np.asarray(g["fcz"]) > 0.3; dead = np.asarray(g["dead"])
+    cz = (np.asarray(g["fcz"]) > 0.3) | (np.asarray(g.get("f_soft", np.zeros_like(g["fcz"]))) > 0.5); dead = np.asarray(g["dead"])
     lay = np.where(dead, 3.0, np.where(cz & (kind > 0.5), 2.0, np.where(kind > 0.5, 1.0, 0.0)))
     cmap = ListedColormap(["#3a3a3a", "#b5651d", CZ_COL, "#8a8f98"])
     ax.pcolormesh(X, ZZ, _mirror_cells(lay), cmap=cmap, vmin=-0.5, vmax=3.5, shading="flat", rasterized=True)
     _mesh_lines(ax, res, every=4, color=(1, 1, 1, 0.28), lw=0.3)
     frame(ax, f"mesh {nr} × {len(Z)} cells: ore and coke layers", True)
     ax.legend(handles=[Patch(color="#b5651d", label="ore layer"), Patch(color="#3a3a3a", label="coke layer"),
-                       Patch(color=CZ_COL, label="cohesive ore"), Patch(color="#8a8f98", label="dead zone (coke)")],
+                       Patch(color=CZ_COL, label="softened / cohesive ore"), Patch(color="#8a8f98", label="dead zone (coke)")],
               loc="upper center", fontsize=7.5, ncol=2, framealpha=0.9, bbox_to_anchor=(0.5, -0.07))
     # (b) solid flow
     ax = fig.add_subplot(gs[0, 1])
@@ -703,12 +703,22 @@ def plot_mesh_structure(fig, res):
     for j in js[::2]:
         for k in range(nr):
             qx.append(mid[k] * R[j]); qz.append(Z[j]); qu.append(ur[k, j]); qv.append(-uz[k, j])
-    sp = np.hypot(qu, qv).max() or 1.0
-    ax.quiver(qx, qz, np.array(qu) / sp, np.array(qv) / sp, color="#c0392b", angles="xy", scale_units="xy",
+    qu, qv = np.array(qu), np.array(qv); nn = np.maximum(np.hypot(qu, qv), 1e-12)     # direction only (unit arrows)
+    ang = np.degrees(np.arctan2(qu, -qv))
+    ax.quiver(qx, qz, qu / nn, qv / nn, ang, cmap="coolwarm", clim=(-20, 20), angles="xy", scale_units="xy",
               scale=1.0 / max(0.9 * (e[1] - e[0]) * R[js].mean(), 1e-3), width=0.006, pivot="middle")
     ax.plot(r, zz, color=TH["outline"], lw=1)
     ax.set_xlim(0, float(R[js].max()) * 1.02); ax.set_ylim(z_b, z_a); ax.set_aspect("equal"); ax.grid(False)
-    ax.set_title(f"close-up {z_a:.0f}–{z_b:.0f} m: gas velocity in each cell", fontsize=10); ax.set_xlabel("radius (m)")
+    ax.set_title(f"close-up {z_a:.0f}–{z_b:.0f} m: gas direction in each cell", fontsize=10); ax.set_xlabel("radius (m)")
+    # (e) flow angle from the vertical in every cell: the zig-zag through the layers
+    ax = fig.add_subplot(gs[0, 4])
+    angm = np.degrees(np.arctan2(ur, uz)); angm = np.where(dead, np.nan, angm)
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(angm) * np.concatenate([-np.ones(nr), np.ones(nr)])[None, :], cmap="coolwarm",
+                       vmin=-20, vmax=20, shading="flat", rasterized=True)
+    _dead_outline(ax, res, "#555555")
+    frame(ax, "gas direction: angle from vertical")
+    cb = fig.colorbar(im, ax=ax, shrink=0.6, pad=0.02); cb.set_label("degrees (red: to the right, blue: to the left)", fontsize=8)
+    cb.ax.tick_params(labelsize=7.5)
     fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D grid model after Yagi, Takeda & Omori (1982) — mesh, burden layers, "
                  f"solid flow and gas flow", fontweight="bold", fontsize=11.5, y=0.98)
 
