@@ -1,4 +1,4 @@
-# Blast Furnace Model 8.0 (desktop program)
+# Blast Furnace Model 8.1 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -80,9 +80,10 @@ temperatures, furnace and streams, flow and pressure, reactions, burden, maps), 
 **Balances** (C, Fe, O, energy Sankey diagrams, table and model checks), **Hearth & Rist**, **Design check**
 (traffic-light checks with sources), **Compare** (runs side by side with the plant / paper values). **Export ▾** saves a plot or everything to Excel.
 
-**2-D gas flow (v8)**: "Same pressure drop, gas straight up (v7)" or "2-D gas flow, also sideways (Yagi 1982)". The
-second solves the pressure in r and z with Ergun's equation (Yagi, Takeda & Omori, Trans. ISIJ 22 (1982) 884), lets
-gas cross between rings through the coke layers of the cohesive zone, and takes about 2–3 times longer.
+**Model (top bar)**: "1-D (height)", "2-D rings" (each ring a 1-D column, blast shared for the same pressure drop) or
+"2-D grid, Yagi 1982" (v8.1: one r–z grid of equal-width columns; pressure and gas solved on the whole grid with
+Ergun's equation after Yagi, Takeda & Omori, Trans. ISIJ 22 (1982) 884; solids straight down in each column; layered
+cohesive zone). The kinetics model (1967 / 1970a / 1970b) is chosen separately and works with all three.
 
 **Heat balance methods** (Advanced): **Coupled (v5, default)**, Paper (v4), Rist (v4). Coupled = hearth pool energy
 balance, with the heat the liquid takes near the raceway removed from the bosh gas and the hearth CO entering at the

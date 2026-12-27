@@ -481,24 +481,6 @@ def _iso(ax, xx, zz, img, levels, fmt, color=ISO_COL, label_every=1, lw=0.9):
         ax.clabel(cs, levels=lev[::label_every], fmt=fmt, fontsize=7, inline=True, inline_spacing=3)
 
 
-def _gas_arrows(ax, res, geo):
-    """v8 (Yagi gas flow): gas flow direction in each ring at some heights (white arrows, length ~ flux)."""
-    y = res["yagi"]; F, Fr = np.asarray(y["F"]), np.asarray(y["Frad"]); n, N = F.shape
-    Z = np.asarray(res["rings"][0]["Z"]); h = float(Z[1] - Z[0]); rb = np.sqrt((np.arange(n - 1) + 1.0) / n)
-    js = np.arange(6, N - 3, max(1, N // 14))
-    X, Y, U, V = [], [], [], []
-    for j in js:
-        R = m.diameter(Z[j], geo) / 2; A = np.pi * R ** 2 / n
-        q = Fr[:, j] / (2 * np.pi * rb * R * h)                         # sideways flux density at the ring borders
-        for k in range(n):
-            vr = 0.5 * ((q[k - 1] if k > 0 else 0.0) + (q[k] if k < n - 1 else 0.0)); vz = F[k, j] / A
-            for sgn in (1, -1):
-                X.append(sgn * res["r_mid"][k] * R); Y.append(Z[j]); U.append(sgn * vr); V.append(-vz)
-    U, V = np.array(U), np.array(V); s = np.hypot(U, V).max() or 1.0
-    ax.quiver(X, Y, U / s, V / s, color="white", alpha=0.85, angles="xy", scale_units="xy", scale=0.55, width=0.006,
-              headwidth=3.5, zorder=4)
-
-
 def plot_2d(fig, res):
     """2-D result: three r-z maps (gas T, solid t, ore reduction) on top; below a zoom of the cohesive zone and
     three profiles along the radius. Isotherms cyan, cohesive zone green, few labels."""
@@ -526,8 +508,6 @@ def plot_2d(fig, res):
         if i == 0: ax.set_ylabel("depth below stock line (m)")
         else: ax.tick_params(labelleft=False)
         cb = fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02); cb.ax.tick_params(labelsize=7.5)
-        if i == 0 and res.get("yagi"):
-            _gas_arrows(ax, res, geo)
     # zoom on the cohesive zone (top right, full height of the first row)
     ax = fig.add_subplot(gs[0, 3])
     z0 = max(0.0, min(soft.min(), m1.min()) - 2.5)
@@ -563,17 +543,155 @@ def plot_2d(fig, res):
     prof = {"uniform": "uniform burden", "centre coke": "more coke in the centre", "wall coke": "more coke at the wall",
             "charging": "burden from the charging program"}
     nz = len(rings[0]["Z"])
-    fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D ring model, {len(rings)} rings × {nz} height points, "
-                 f"{prof.get(res['profile'], res['profile'])}" + (", 2-D gas flow (Yagi 1982)" if res.get("yagi") else ""), fontweight="bold", fontsize=11.5, y=0.99)
+    kind = (f"2-D grid model (Yagi 1982), {len(rings)} columns" if res.get("method") == "yagi_grid" else f"2-D ring model, {len(rings)} rings")
+    fig.suptitle(f"{res['P_used'].get('name', '')}: {kind} × {nz} height points, "
+                 f"{prof.get(res['profile'], res['profile'])}", fontweight="bold", fontsize=11.5, y=0.99)
     handles = [Line2D([], [], color=ISO_COL, lw=1.2, label="isotherms (every 200 K; zoom every 100 K)"),
                Line2D([], [], color=FS_COL, lw=1.2, label="equal ore reduction f_s",
                       path_effects=[__import__("matplotlib.patheffects", fromlist=["x"]).withStroke(linewidth=2.4, foreground="black")]),
                Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)"),
                Line2D([], [], color=CZ_COL, lw=1.2, ls="--", label="melting starts")]
-    if res.get("yagi"):
-        handles.append(Line2D([], [], color="white", marker=r"$\uparrow$", lw=0, markersize=9, markeredgecolor="black",
-                              label="gas flow (2-D, Yagi)"))
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
+
+
+# ----------------------------------------------------------------------------- v8.1: gas flow of the Yagi grid model
+def _grid_mesh(res, nzc=None):
+    """Cell corners (mirrored, both sides of the axis) of the r-z grid: X, Z of shape (N+1, 2 nr+1)."""
+    g = res["grid"]; geo = res["P_used"]["geo"]; Z = np.asarray(g["Z"]); e = np.asarray(g["edges"])
+    ze = np.concatenate([[Z[0]], 0.5 * (Z[1:] + Z[:-1]), [Z[-1]]])
+    R = np.array([m.diameter(z, geo) / 2 for z in ze])
+    xf = np.concatenate([-e[::-1], e[1:]])
+    return xf[None, :] * R[:, None], np.repeat(ze[:, None], len(xf), axis=1)
+
+
+def _mirror_cells(v):
+    """(nr, N) cell values -> (N, 2 nr) for the mirrored mesh."""
+    v = np.asarray(v); return np.concatenate([v[::-1], v], axis=0).T
+
+
+def _streamfunction(res):
+    """Share of the gas flowing up inside each column edge (0 at the axis, 1 at the wall), on the node heights:
+    contours of it are the gas stream lines (each band between two lines carries the same share of the gas)."""
+    g = res["grid"]; F = np.maximum(np.asarray(g["Fn"]), 0.0); Z = np.asarray(g["Z"]); e = np.asarray(g["edges"])
+    psi = np.vstack([np.zeros(F.shape[1]), np.cumsum(F, axis=0)]) / np.maximum(F.sum(axis=0), 1e-9)   # (nr+1, N)
+    geo = res["P_used"]["geo"]; R = np.array([m.diameter(z, geo) / 2 for z in Z])
+    xf = np.concatenate([-e[::-1], e[1:]]); pf = np.concatenate([psi[::-1], psi[1:]], axis=0)
+    return xf[None, :] * R[:, None], np.repeat(Z[:, None], len(xf), axis=1), pf.T
+
+
+def _gas_velocity(res):
+    """Actual gas velocity (m/s) at the cell centres: up (uz) and outward (ur)."""
+    g = res["grid"]; rings = res["rings"]; Z = np.asarray(g["Z"]); h = float(Z[1] - Z[0]); e = np.asarray(g["edges"])
+    geo = res["P_used"]["geo"]; R = np.array([m.diameter(z, geo) / 2 for z in Z])
+    T = np.array([r["T"] for r in rings]); Pk = np.asarray(g["P"]); A = np.asarray(g["A"])
+    fac = (T / 273.15) * (m.P_ATM / Pk) / 3600.0
+    uz = np.asarray(g["Fn"]) / A * fac
+    Fr = np.asarray(g["Frad"]); nr = len(rings)
+    face = 2 * np.pi * e[1:-1, None] * R[None, :] * h
+    q = Fr / face                                                         # Nm3/(m2 hr) through the column borders
+    ur = np.zeros_like(uz)
+    for i in range(nr):
+        lo = q[i - 1] if i > 0 else 0.0; hi = q[i] if i < nr - 1 else 0.0
+        ur[i] = 0.5 * (lo + hi) * fac[i]
+    return uz, ur
+
+
+def plot_gas_flow(fig, res):
+    """v8.1 2-D grid model (Yagi 1982): pressure field and isobars, gas stream lines over the gas temperature, gas velocity
+    with flow direction, CO utilisation; below: where the gas goes along the radius and the height."""
+    from matplotlib.lines import Line2D
+    fig.clear(); prep(fig)
+    if res.get("grid") is None:
+        fig.text(0.5, 0.5, "The gas flow field is calculated by the 2-D grid model (Yagi 1982).\n"
+                 "Choose Model: 2-D grid (Yagi 1982) in the top bar and run again.", ha="center", va="center", fontsize=11)
+        return
+    g = res["grid"]; geo = res["P_used"]["geo"]; H = geo["H"]; rings = res["rings"]; nr = len(rings)
+    Z = np.asarray(g["Z"]); e = np.asarray(g["edges"]); mid = np.asarray(g["r_mid"]); P0 = float(res["P_used"]["P0"])
+    X, ZZ = _grid_mesh(res); Xs, Zs, psi = _streamfunction(res)
+    zz, r = outline(geo, 300); cx, cz = _cz_polygon(res, geo)
+    gs = fig.add_gridspec(2, 4, height_ratios=[1.7, 1.0], wspace=0.32, hspace=0.30, left=0.05, right=0.985, top=0.90, bottom=0.06)
+    uz, ur = _gas_velocity(res); speed = np.hypot(uz, ur)
+    T = np.array([rr["T"] for rr in rings]); eta = 100 * np.array([rr["y"] / np.maximum(rr["x"] + rr["y"], 1e-9) for rr in rings])
+    levels = np.linspace(0.1, 0.9, 9)
+    def frame(ax, title, first=False):
+        ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
+        ax.plot(cx, cz, color=CZ_COL, lw=1.6)
+        ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(title, fontsize=10)
+        ax.set_xlabel("radius (m)")
+        if first: ax.set_ylabel("depth below stock line (m)")
+        else: ax.tick_params(labelleft=False)
+    def bar(ax, im, label):
+        cb = fig.colorbar(im, ax=ax, shrink=0.72, pad=0.02); cb.ax.tick_params(labelsize=7.5); cb.set_label(label, fontsize=8)
+    def lines(ax, color="white", lw=0.8, alpha=0.9):
+        ax.contour(Xs, Zs, psi, levels=levels, colors=color, linewidths=lw, alpha=alpha)
+    # (a) pressure and isobars
+    ax = fig.add_subplot(gs[0, 0]); dP = np.asarray(g["P"]) - P0
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(dP), cmap="cividis", shading="flat", rasterized=True)
+    Xn = np.concatenate([-mid[::-1], mid])[None, :] * np.array([m.diameter(z, geo) / 2 for z in Z])[:, None]
+    Zn = np.repeat(Z[:, None], 2 * nr, axis=1)
+    step = 1000 if g["dp"] > 4000 else 500
+    cs = ax.contour(Xn, Zn, _mirror_cells(dP), levels=np.arange(step, g["dp"], step), colors="white", linewidths=0.8)
+    ax.clabel(cs, cs.levels[::2], fmt="%d", fontsize=7, inline=True)
+    frame(ax, "pressure above the top (kgf/m²), isobars", True); bar(ax, im, "kgf/m²")
+    # (b) gas temperature + stream lines
+    ax = fig.add_subplot(gs[0, 1])
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(T), cmap="inferno", shading="flat", rasterized=True); lines(ax, ISO_COL, 0.9)
+    frame(ax, "gas temperature and gas stream lines"); bar(ax, im, "K")
+    # (c) velocity with direction
+    ax = fig.add_subplot(gs[0, 2])
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(speed), cmap="viridis", shading="flat", rasterized=True)
+    js = np.arange(4, len(Z) - 2, max(1, len(Z) // 13)); ks = np.arange(0, nr, 2 if nr > 10 else 1)
+    Rz = np.array([m.diameter(z, geo) / 2 for z in Z])
+    qx, qz, qu, qv = [], [], [], []
+    for j in js:
+        for k in ks:
+            n_ = np.hypot(uz[k, j], ur[k, j]) or 1.0
+            for sgn in (1, -1):
+                qx.append(sgn * mid[k] * Rz[j]); qz.append(Z[j]); qu.append(sgn * ur[k, j] / n_); qv.append(-uz[k, j] / n_)
+    ax.quiver(qx, qz, qu, qv, color="white", angles="xy", scale_units="xy", scale=1.6, width=0.005, headwidth=4,
+              headlength=4, pivot="middle", zorder=4)
+    frame(ax, "gas velocity (m/s) and direction"); bar(ax, im, "m/s")
+    # (d) CO utilisation + stream lines
+    ax = fig.add_subplot(gs[0, 3])
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(eta), cmap="YlGnBu", shading="flat", rasterized=True); lines(ax, TH["outline"], 0.6, 0.7)
+    frame(ax, "CO utilisation CO₂/(CO+CO₂)"); bar(ax, im, "%")
+    # (e) gas flux along the radius at four heights
+    a = fig.add_subplot(gs[1, 0]); A = np.asarray(g["A"]); flux = np.asarray(g["Fn"]) / A
+    soft, m1, m2, ts = cohesive_bounds(res)
+    picks = [("top", 0), ("middle of the shaft", len(Z) // 2), (f"above the cohesive zone ({soft.min() - 1:.0f} m)",
+              int(np.searchsorted(Z, max(soft.min() - 1, 0)))), ("tuyere level", len(Z) - 1)]
+    for (lab, j), col in zip(picks, RUN_COLORS):
+        a.plot(mid, flux[:, j] / np.sum(flux[:, j] * res["area_share"]), "o-", ms=3, lw=1.6, color=col, label=lab)
+    a.axhline(1, color=TH["muted"], lw=0.8, ls=":"); a.set_xlim(0, 1)
+    a.set_xlabel("r / R  (0 = centre, 1 = wall)"); a.set_ylabel("gas flux / mean at that height"); a.legend(fontsize=7.5)
+    a.set_title("where the gas goes, along the radius", fontsize=10)
+    # (f) pressure along the height
+    a = fig.add_subplot(gs[1, 1])
+    for k, lab, col in ((0, "centre column", RUN_COLORS[0]), (nr // 2, "middle column", RUN_COLORS[1]), (nr - 1, "wall column", RUN_COLORS[2])):
+        a.plot(dP[k], Z, lw=1.6, color=col, label=lab)
+    a.set_ylim(H, 0); a.set_xlabel("pressure above the top (kgf/m²)"); a.set_ylabel("depth (m)"); a.legend(fontsize=7.5)
+    a.axhspan(float(np.min(m1)), float(np.max(np.minimum(m2, H))), color=CZ_COL, alpha=0.18, lw=0)
+    a.set_title("pressure along the height (green: melting band)", fontsize=10)
+    # (g) sideways flow along the height
+    a = fig.add_subplot(gs[1, 2]); h = float(Z[1] - Z[0]); Fr = np.asarray(g["Frad"])
+    tot = np.asarray(g["Fn"]).sum(axis=0)
+    a.fill_betweenx(Z, 0, 100 * np.sum(np.maximum(Fr, 0), axis=0) / tot / h, color=RUN_COLORS[1], alpha=0.55, lw=0, label="outward")
+    a.fill_betweenx(Z, 0, -100 * np.sum(np.maximum(-Fr, 0), axis=0) / tot / h, color=RUN_COLORS[0], alpha=0.55, lw=0, label="inward")
+    a.axvline(0, color=TH["muted"], lw=0.8); a.set_ylim(H, 0); a.legend(fontsize=7.5, loc="lower left")
+    a.set_xlabel("gas crossing column borders (% of the gas per m)"); a.set_ylabel("depth (m)")
+    a.set_title("sideways gas flow along the height", fontsize=10)
+    # (h) entering vs leaving
+    a = fig.add_subplot(gs[1, 3]); Fin = np.asarray(g["Fin"]); top = np.maximum(np.asarray(g["Fz"])[:, 0], 0)
+    wbar = (e[1] - e[0]) * 0.42
+    a.bar(mid - wbar / 2, 100 * Fin / Fin.sum(), width=wbar, color=RUN_COLORS[0], label="enters at the tuyere level")
+    a.bar(mid + wbar / 2, 100 * top / top.sum(), width=wbar, color=RUN_COLORS[1], label="leaves at the top")
+    a.set_xlim(0, 1); a.set_xlabel("r / R  (0 = centre, 1 = wall)"); a.set_ylabel("% of the gas"); a.legend(fontsize=7.5)
+    a.set_title(f"gas per column: {100 * g['lateral']:.0f} % ends in another column", fontsize=10)
+    fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D grid model, gas flow after Yagi, Takeda & Omori (1982) — {nr} columns × "
+                 f"{len(Z)} heights, pressure drop {g['dp']:.0f} kgf/m²", fontweight="bold", fontsize=11.5, y=0.99)
+    handles = [Line2D([], [], color=ISO_COL, lw=1.2, label="gas stream lines (each band carries 10 % of the gas)"),
+               Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)")]
+    fig.legend(handles=handles, loc="upper center", ncol=2, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
 
 
 # ----------------------------------------------------------------------------- P&ID-style furnace and streams

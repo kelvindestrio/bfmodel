@@ -3,6 +3,28 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.1 (2026-12-28) — 2-D grid model after Yagi, Takeda & Omori (1982)
+- **New model choice in the top bar: "2-D grid, Yagi 1982"** next to "1-D" and "2-D rings". The kinetics
+  (1967 / 1970a / 1970b) are chosen as before and work in all three.
+- The grid model is **not a ring model**: the shaft is one r–z grid of equal-width columns (16 by default) × 201
+  heights, like Yagi's grid.
+  - Pressure: Ergun's equation in r and z, linearised and repeated as Yagi did, with continuity and the gas made by
+    the reactions; top at P0, one common pressure at the tuyere level.
+  - Gas temperature and CO / CO₂ / H₂: finite volumes on the whole grid with upwind fluxes along the 2-D flow field;
+    reaction sources from the Muchi / Yagi–Muchi rates, gas→solid heat transfer, wall loss. Gas can go up, sideways
+    and down; it is not kept inside a column.
+  - Solids move straight down in each column (as in Muchi's and Yagi's models) and are marched with the 1-D solid
+    equations. Gas and solids are solved in turn until the gas temperature field stops drifting.
+  - Cohesive zone as ore/coke layers (Yagi Table 2): softened ore layers with voidage 0.10, open coke layers; up in
+    series, sideways in parallel. Melting front and reaction sources are smoothed cell by cell so the solution does
+    not flip-flop.
+- **New plot (2-D tab → "Gas flow and pressure (Yagi grid)")**: pressure field with isobars, gas stream lines over the
+  gas temperature, gas velocity with flow direction, CO utilisation map; gas flux along the radius at four heights,
+  pressure along the height, sideways flow along the height, gas per column entering vs leaving.
+- Excel export has a sheet with the grid gas flow field.
+- Removed the v8 option "Yagi gas flow on rings" (it was Yagi's equations on the ring grid, not his method). Old case
+  files that used it open with the new grid model. The 2-D ring model (v7 gas split) is unchanged.
+
 ## 8.0 (2026-12-28) — 2-D gas flow of Yagi (1982)
 - **New 2-D gas flow option** (Expert view → Burden → Gas flow, or Quick setup when 2-D is chosen):
   "2-D gas flow, also sideways (Yagi 1982)". The pressure is solved over the whole furnace with Ergun's equation in

@@ -213,7 +213,9 @@ def _base_parameters(furnace="A"):
              cz_layers=True,          # v8 yagi: layered cohesive band (ore layers nearly closed, coke 'windows' open)
              cz_voidage=0.10,         # -  v8 yagi: voidage of the softened ore layers [Yagi 1982, Table 2]
              raceway_zone=0.3,        # m  v8 yagi: height above the tuyeres kept as open coke (raceway)
-             yagi_iter=14)            # v8 yagi: most rounds of ring model <-> 2-D gas flow
+             yagi_iter=14,            # v8 yagi: most rounds of ring model <-> 2-D gas flow
+             n_cols=16,               # v8.1 2-D grid (Yagi 1982): number of equal-width columns, centre -> wall
+             band_relax=0.25, source_relax=0.5)   # v8.1 grid: under-relaxation of the melting band and the reaction sources
     # ---- 6. model switches (default = pure 1967) ----
     P.update(k2_A=2.99e13, k2_E=80000.0,        # solution-loss k2, Eq. 25  (Paper 4: 1e12, 59000)
              pressure_in_rates=False,           # 1967: 273 x / 22.4 t ; Paper 4: x P' 273 / 22.4 t

@@ -40,6 +40,7 @@ import bfcase as bc
 import bfplots as bp
 import bfhearth as bh
 import bf2d
+import bfyagi
 import bfbalance
 
 APP_NAME = "Blast Furnace Model"
@@ -230,6 +231,21 @@ class SolverWorker(QObject):
             s = self.solver
             opts = dict(n_grid=int(s["n_grid"]), drift_tol=float(s["drift_tol"]), window=int(s["window"]),
                         max_iter=int(s["max_iter"]), verbose=False, callback=cb)
+            if self.dim == "2DY":                                 # v8.1: 2-D grid, gas flow of Yagi (1982)
+                def cb3(d):
+                    if "grid_sweep" in d:
+                        self.progress.emit(dict(d)); return not self._stop
+                    if d["it"] == 0:
+                        self.progress.emit(dict(ring=d["ring"], n=d["n"], step=d["step"], grid=True))
+                    return cb(d["it"], d["Z"], d["prof"], d["row"])
+                o3 = dict(n_grid=opts["n_grid"], drift_tol=opts["drift_tol"], verbose=False, callback=cb3)
+                init = self.init if (self.init is not None and self.init.get("method") == "yagi_grid") else None
+                if self.mode == "estimate":
+                    res = bfyagi.solve_yagi_estimate(self.P, **o3)
+                else:
+                    res = bfyagi.solve_yagi(self.P, init=init if init is not None else (
+                        self.init if (self.init is not None and self.init.get("dim") != "2D") else None), **o3)
+                self.finished.emit(res); return
             if self.dim == "2D":
                 def cb2(d):
                     if "split" in d or "split_start" in d or "ring_done" in d:
@@ -686,12 +702,11 @@ class QuickTab(QWidget):
         self.est_note = QLabel("Estimate mode: the model finds the ore and coke rates, so they are not inputs here.")
         self.est_note.setObjectName("hint"); self.est_note.setWordWrap(True)
         self.boxes["Charge"][1].addRow(self.est_note)
-        self.ring_box = QGroupBox("2-D rings"); rf = QFormLayout(self.ring_box)
-        rf_field = bc.DIST_FIELDS["Burden distribution along the radius (2-D only)"][0]
-        sp = spin_for(rf_field, self.changed); self.spins.append(sp); rf.addRow(QLabel(rf_field[1]), sp)
-        self.gas = QComboBox(); self.gas.addItems(list(bc.GAS_FLOWS)); self.gas.currentIndexChanged.connect(self.gas_changed)
-        rf.addRow(QLabel("Gas flow"), self.gas)
-        rh = QLabel("8 rings take about 4 min (Yagi gas flow about 15-20 min)."); rh.setObjectName("hint"); rf.addRow(rh)
+        self.ring_box = QGroupBox("2-D"); rf = QFormLayout(self.ring_box); self.dim_rows = {}
+        for f_ in bc.DIST_FIELDS["Burden distribution along the radius (2-D only)"][:2]:
+            sp = spin_for(f_, self.changed); self.spins.append(sp); lab = QLabel(f_[1]); rf.addRow(lab, sp)
+            self.dim_rows[f_[0]] = (lab, sp)
+        self.ring_hint = QLabel(""); self.ring_hint.setObjectName("hint"); self.ring_hint.setWordWrap(True); rf.addRow(self.ring_hint)
         ll.addWidget(self.ring_box); ll.addStretch(1)
         self.plot = PlotPanel(figsize=(3.4, 5.2), toolbar=False); self.ax = self.plot.fig.add_subplot(111)
         self.plot.setMinimumWidth(300)
@@ -707,10 +722,6 @@ class QuickTab(QWidget):
     def pick(self, f):
         self.main.load_preset(f)
 
-    def gas_changed(self, i):
-        if self.main.loading: return
-        self.main.case["inputs"]["gas_flow"] = list(bc.GAS_FLOWS.values())[i]; self.main.inputs_changed()
-
     def changed(self, key, value):
         if self.main.loading: return
         bc.set_value(self.main.case["inputs"], key, value); self.main.inputs_changed()
@@ -721,9 +732,14 @@ class QuickTab(QWidget):
             sp.blockSignals(True); setv(sp, bc.get_value(inp, sp.field[0]) * sp.field[3]); sp.blockSignals(False)
             if sp.field[0] in ("W_ore", "W_coke"): sp.setEnabled(not est)
         self.est_note.setVisible(est)
-        self.ring_box.setVisible(self.main.case.get("dim", "1D") == "2D")
-        self.gas.blockSignals(True); self.gas.setCurrentIndex(list(bc.GAS_FLOWS.values()).index(inp.get("gas_flow", "split")))
-        self.gas.blockSignals(False)
+        dim = self.main.case.get("dim", "1D")
+        self.ring_box.setVisible(dim in ("2D", "2DY"))
+        for key, (lab, sp) in self.dim_rows.items():
+            on = (key == "n_rings") == (dim == "2D"); lab.setVisible(on); sp.setVisible(on)
+        self.ring_box.setTitle("2-D grid (Yagi 1982)" if dim == "2DY" else "2-D rings")
+        self.ring_hint.setText("Equal-width columns; gas and pressure are solved on the whole r–z grid, solids move straight "
+                               "down. 16 columns take about 8-10 min." if dim == "2DY" else
+                               "Each ring is a 1-D column with its own share of the blast. 8 rings take about 4 min.")
         pre = self.main.case.get("preset", "A")
         for f, b in self.fbtn.items(): b.setChecked(f == pre)
         try:
@@ -793,11 +809,6 @@ class BurdenTab(QWidget):
         box2, form2 = field_box(title, fields, self.changed, self.spins)
         self.prof = QComboBox(); self.prof.addItems(list(bc.OC_PROFILES)); self.prof.currentIndexChanged.connect(self.prof_changed)
         form2.insertRow(0, QLabel("Ore/coke ratio"), self.prof)
-        self.gas = QComboBox(); self.gas.addItems(list(bc.GAS_FLOWS)); self.gas.currentIndexChanged.connect(self.gas_changed)
-        self.gas.setToolTip("v7: every ring gets the share of blast that gives the same pressure drop; gas goes straight up.\n"
-                            "v8 (Yagi 1982): the pressure is solved in 2-D with Ergun's equation, so gas can also flow from\n"
-                            "ring to ring (through the coke 'windows' of the cohesive zone). Takes 2-3 times longer.")
-        form2.insertRow(1, QLabel("Gas flow"), self.gas)
         sl.addWidget(box2); sl.addStretch(1)
         side.setMinimumWidth(340); side.setMaximumWidth(420)
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.raw, 1); lay.addWidget(scroll(side))
@@ -810,11 +821,6 @@ class BurdenTab(QWidget):
         if self.main.loading: return
         self.main.case["inputs"]["oc_profile"] = list(bc.OC_PROFILES.values())[i]; self.main.inputs_changed()
 
-    def gas_changed(self, i):
-        if self.main.loading: return
-        self.main.case["inputs"]["gas_flow"] = list(bc.GAS_FLOWS.values())[i]; self.main.inputs_changed()
-        self.main.setup.quick.refresh()
-
     def refresh(self):
         self.raw.refresh()
         for sp in self.spins:
@@ -822,9 +828,6 @@ class BurdenTab(QWidget):
         self.prof.blockSignals(True)
         self.prof.setCurrentIndex(list(bc.OC_PROFILES.values()).index(self.main.case["inputs"].get("oc_profile", "uniform")))
         self.prof.blockSignals(False)
-        self.gas.blockSignals(True)
-        self.gas.setCurrentIndex(list(bc.GAS_FLOWS.values()).index(self.main.case["inputs"].get("gas_flow", "split")))
-        self.gas.blockSignals(False)
 
 
 CHARGE_FIELDS = [
@@ -1088,6 +1091,17 @@ class ProgressPage(QWidget):
         self.log.appendPlainText(f"{time.time() - self.t_start:6.1f} s  {text}")
 
     def update(self, d):
+        if "grid_sweep" in d:                                # v8.1 grid: one sweep (solids, rates, pressure, gas) done
+            r = d["row"]; it = d["grid_sweep"]; drift = r.get("drift", float("inf"))
+            self.title.setText(f"2-D grid (Yagi 1982): sweep {it + 1}, {d['n']} columns …")
+            self.info["sweep"].setText(f"grid sweep: {it + 1}")
+            self.info["elapsed"].setText(f"elapsed: {time.time() - self.t_start:.0f} s")
+            if np.isfinite(drift):
+                self.bar.setValue(int(max(0, min(100, 100 * (1 - np.log10(max(drift, 0.3) / 0.3) / 2.5)))))
+            if it % 10 == 0:
+                self.write(f"grid sweep {it}: T0 {r['T0']:.1f} K, pressure drop {r['dp']:.0f} kgf/m², "
+                           f"{100 * r['lateral']:.0f} % of the gas changes column, drift {drift:.2f} K")
+            return
         if "split" in d:                                     # 2-D: one gas split done (all rings solved)
             sp = d["split"]
             self.write(f"2-D gas split {sp['step']}: gas shares {', '.join(f'{100 * g:.1f}' for g in sp['gas_share'])} %, "
@@ -1108,7 +1122,8 @@ class ProgressPage(QWidget):
             return
         if "ring" in d:                                      # 2-D: a ring starts
             if d["ring"] < 0:
-                self.title.setText("2-D: first guess (whole furnace as 1-D) …"); self.write("2-D: solving the whole furnace once as a first guess for all rings")
+                self.title.setText("2-D: first guess (whole furnace as 1-D) …")
+                self.write("2-D: solving the whole furnace once as a first guess" + (" for the grid" if d.get("grid") else " for all rings"))
             else:
                 self.title.setText(f"2-D: gas split {d['step'] + 1}, ring {d['ring'] + 1} of {d['n']} (1 = centre) …")
             self.d_first = None
@@ -1150,7 +1165,11 @@ class ProgressPage(QWidget):
         if res.get("hearth"):
             h = res["hearth"]
             self.write(f"hearth: hot metal {h['T_hm']:.0f} K, C {h['C']:.2f} %, Si {h['Si']:.2f} %, Mn {h['Mn']:.2f} %")
-        if res.get("dim") == "2D":
+        if res.get("method") == "yagi_grid":
+            self.write(f"2-D grid: {len(res['rings'])} columns, {'converged' if res['split_converged'] else 'NOT converged'} after "
+                       f"{len(res['split_history'])} sweeps ({res['seconds_total']:.0f} s); pressure drop {res['grid']['dp']:.0f} kgf/m², "
+                       f"{100 * res['grid']['lateral']:.0f} % of the gas leaves the top in another column")
+        elif res.get("dim") == "2D":
             self.write(f"2-D: {len(res['rings'])} rings, gas split {'converged' if res['split_converged'] else 'NOT converged'} "
                        f"after {len(res['split_history'])} splits ({res['seconds_total']:.0f} s)")
         if res.get("outer") is not None:
@@ -1168,7 +1187,7 @@ def plot_2d_or_note(fig, res):
         bp.plot_2d(fig, res)
     else:
         fig.clear(); bp.prep(fig)
-        fig.text(0.5, 0.5, "This run is 1-D. Choose Model: 2-D in the top bar and run again to see the rings, the cohesive zone "
+        fig.text(0.5, 0.5, "This run is 1-D. Choose Model: 2-D in the top bar and run again to see the radius, the cohesive zone "
                  "shape and the r–z maps.", ha="center", va="center", fontsize=11, wrap=True)
 
 
@@ -1286,9 +1305,12 @@ class ResultPage(QWidget):
         self.tabs.addTab(iw, "Inside the furnace")
         # ---- 3. 2-D
         tw = QWidget(); tl = QVBoxLayout(tw); tl.setContentsMargins(0, 8, 0, 0); sp2 = QSplitter(Qt.Vertical)
-        self.plot2d = PlotPanel(figsize=(14, 11)); sp2.addWidget(self.plot2d)
+        self.sw2d = PlotSwitcher([("Temperatures, reduction and cohesive zone", plot_2d_or_note, (14, 11)),
+                                  ("Gas flow and pressure (Yagi grid)", bp.plot_gas_flow, (15, 10.5))])
+        self.sw2d.box.currentIndexChanged.connect(lambda _: self.draw_current()); self.plot2d = self.sw2d.panels[0]
+        sp2.addWidget(self.sw2d)
         self.ring_table = QTableWidget(0, 0); self.ring_table.verticalHeader().setVisible(False)
-        self.ring_table.setEditTriggers(QAbstractItemView.NoEditTriggers); sp2.addWidget(card(self.ring_table, "Rings (1 = centre)"))
+        self.ring_table.setEditTriggers(QAbstractItemView.NoEditTriggers); sp2.addWidget(card(self.ring_table, "Rings or grid columns (1 = centre)"))
         sp2.setStretchFactor(0, 4); sp2.setStretchFactor(1, 1); tl.addWidget(sp2)
         self.tabs.addTab(tw, "2-D")
         # ---- 4. balances
@@ -1478,7 +1500,8 @@ class ResultPage(QWidget):
         if name == "Overview": return "overview", bp.plot_summary, self.summary_plot
         if name == "Inside the furnace":
             n, fn, p = self.inside.current(); return "inside:" + n, fn, p
-        if name == "2-D": return "2d", plot_2d_or_note, self.plot2d
+        if name == "2-D":
+            n, fn, p = self.sw2d.current(); return "2d:" + n, fn, p
         if name == "Balances": return "balance", bp.plot_balance, self.bal_plot
         if name.startswith("Hearth"): return "rist", lambda fig, res: __import__("bfrist").plot_rist(fig, res), self.rist_plot
         if name == "Design check": return "design", bp.plot_design, self.design_plot
@@ -1592,8 +1615,10 @@ class MainWindow(QMainWindow):
         def head(text):
             lab = QLabel(text); lab.setObjectName("navhead"); rs.addSpacing(6); rs.addWidget(lab); return lab
         head("MODEL"); self.dim_box = QComboBox(); self.dim_box.addItems(list(bc.DIM_LABELS.values()))
-        self.dim_box.setToolTip("1-D: one column (values change only with height).\n2-D: rings from the centre to the wall, each a full "
-                                "column; the blast is shared so that all rings have the same pressure drop.")
+        self.dim_box.setToolTip("1-D: one column (values change only with height).\n2-D rings: rings from the centre to the wall, each a "
+                                "full 1-D column; the blast is shared so that all rings have the same pressure drop.\n2-D grid, Yagi "
+                                "1982: one r–z grid of equal-width columns; pressure and gas (temperature, CO, CO2, H2) are solved on "
+                                "the whole grid, so gas can flow sideways; solids move straight down. Kinetics as chosen below.")
         self.dim_box.currentIndexChanged.connect(self.dim_changed); rs.addWidget(self.dim_box)
         head("MODE"); self.mode_box = QComboBox(); self.mode_box.addItems(list(bc.MODE_LABELS.values()))
         self.mode_box.setToolTip("\n\n".join(f"{bc.MODE_LABELS[k]}: {bc.MODE_HELP[k]}" for k in m.MODES))
@@ -1686,8 +1711,9 @@ class MainWindow(QMainWindow):
     def dim_changed(self, i):
         if self.loading: return
         self.case["dim"] = list(bc.DIM_LABELS)[i]
-        self.status.setText("2-D: each ring is solved as a column; a run takes about n × the 1-D time per gas split."
-                            if self.case["dim"] == "2D" else "1-D model.")
+        self.status.setText({"2D": "2-D rings: each ring is solved as a column; a run takes about n × the 1-D time per gas split.",
+                             "2DY": "2-D grid (Yagi 1982): gas solved on the r–z grid, solids straight down in each column."}
+                            .get(self.case["dim"], "1-D model."))
         self.setup.quick.refresh(); self.inputs_changed()
 
     def model_changed(self, i):
@@ -1798,13 +1824,15 @@ class MainWindow(QMainWindow):
         solver = dict(self.case["solver"])
         init = self.runs[-1][2] if (solver.get("warm_start", True) and self.runs) else None
         mode = self.case.get("mode", "analyse"); dim = self.case.get("dim", "1D")
-        if dim == "2D" and mode == "estimate":
+        if dim in ("2D", "2DY") and mode == "estimate":
             self.status.setText("2-D Estimate: the charge is found with the 1-D model + hearth first, then the rings are solved.")
         self.run_case = copy.deepcopy(self.case)
         self.progress.start(self.case["name"], P, solver, init is not None, mode); self.go(1)
         if dim == "2D":
-            self.progress.write(f"2-D ring model: {int(P.get('n_rings', 4))} rings, ore/coke profile '{P.get('oc_profile', 'uniform')}', "
-                                f"gas flow '{P.get('gas_flow', 'split')}'")
+            self.progress.write(f"2-D ring model: {int(P.get('n_rings', 4))} rings, ore/coke profile '{P.get('oc_profile', 'uniform')}'")
+        if dim == "2DY":
+            self.progress.write(f"2-D grid model (gas flow of Yagi 1982): {int(P.get('n_cols', 16))} equal-width columns × "
+                                f"{int(solver['n_grid'])} heights, ore/coke profile '{P.get('oc_profile', 'uniform')}'")
         self.thread = QThread(self); self.worker = SolverWorker(P, init, solver, mode, dim); self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.progress.update)
@@ -1930,14 +1958,17 @@ def selftest():
                 raise RuntimeError(f"worker {dim} failed: {got[0] if got else 'no result'}")
             w.run_case = copy.deepcopy(w.case); w.run_finished(got[0]); app.processEvents()
             out.append(f"worker {dim}: ok")
-        # v8: 2-D gas flow of Yagi (1982), short run with 2 rings and 2 rounds; result tabs and plots
-        P8 = bc.params_from_case(dict(w.case, inputs=dict(w.case["inputs"], gas_flow="yagi", yagi_iter=2, n_rings=2)))
-        r8 = bf2d.solve_2d(P8, n=2, max_iter=30, verbose=False, workers=1)
+        # v8.1: 2-D grid model (Yagi 1982), short run with 3 columns and 3 sweeps; both 2-D plots
+        P8 = bc.params_from_case(dict(w.case, inputs=dict(w.case["inputs"], n_cols=3)))
+        r8 = bfyagi.solve_yagi(P8, nr=3, max_iter=3, verbose=False)
         w.run_case = copy.deepcopy(w.case); w.run_finished(r8); app.processEvents()
         for i in range(w.result.tabs.count()):
             w.result.tabs.setCurrentIndex(i); app.processEvents()
-        out.append(f"2-D Yagi gas flow (2 rings): sideways {100 * r8['yagi']['lateral']:.1f} %, top gas {r8['T'][0]:.0f} K")
-        w.setup.burden.gas.setCurrentIndex(1); w.setup.burden.gas.setCurrentIndex(0); app.processEvents()
+            if w.result.tabs.tabText(i) == "2-D":
+                for k in range(w.result.sw2d.box.count()):
+                    w.result.sw2d.box.setCurrentIndex(k); app.processEvents()
+        out.append(f"2-D grid Yagi (3 columns, 3 sweeps): top gas {r8['T'][0]:.0f} K, pressure drop {r8['grid']['dp']:.0f} kgf/m²")
+        w.dim_box.setCurrentIndex(2); app.processEvents(); w.dim_box.setCurrentIndex(0); app.processEvents()
         # v7: the simple view (quick setup, fewer tabs and plots), 1-D and 2-D results
         w.expert_box.setChecked(False); app.processEvents()
         w.setup.quick.refresh(); w.mode_box.setCurrentIndex(1); w.mode_box.setCurrentIndex(0); app.processEvents()

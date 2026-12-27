@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "8.0"
+APP_VERSION = "8.1"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -102,15 +102,17 @@ DUST_FIELD = ("dust_ratio", "Top dust (calculated from)", "kg per t charge", 1e3
 
 DIST_FIELDS = {
     "Burden distribution along the radius (2-D only)": [
-        ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 16, 1, "Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
+        ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 16, 1, "2-D rings only. Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
+        ("n_cols", "Grid columns, Yagi (centre → wall)", "–", 1, 0, 4, 40, 1,
+         "2-D grid (Yagi 1982) only. Columns of equal width. 16 columns take about 8-10 min; the time grows about with the number."),
         ("oc_strength", "Strength of the ore/coke profile", "%", 100, 0, 0, 60, 5, "How much the ore share of the centre and wall rings differs from the mean."),
         ("wall_layer", "Wall heat loss fades over", "m", 1, 2, 0.1, 4.0, 0.1,
          "v6.2: the wall heat loss per m² fades exponentially with the distance from the wall over this length (at the "
          "belly), so it changes smoothly from ring to ring and does not depend on the number of rings."),
         ("t_soften", "Softening starts at (top of cohesive zone)", "K", 1, 0, 1073, 1673, 10,
          "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
-        ("cz_voidage", "2-D gas flow: voidage of softened ore layers", "–", 1, 2, 0.02, 0.36, 0.01,
-         "Only for the 2-D gas flow (Yagi). In the melting band the ore layers are nearly closed (Yagi 1982, Table 2: 0.10), "
+        ("cz_voidage", "Yagi grid: voidage of softened ore layers", "–", 1, 2, 0.02, 0.36, 0.01,
+         "Only for the 2-D grid (Yagi 1982). In the melting band the ore layers are nearly closed (Yagi 1982, Table 2: 0.10), "
          "so the gas goes up through them in series and sideways through the open coke layers."),
     ],
 }
@@ -118,7 +120,7 @@ GAS_FLOWS = {"Same pressure drop, gas straight up (v7)": "split",
              "2-D gas flow, also sideways (Yagi 1982, v8)": "yagi"}
 OC_PROFILES = {"Uniform": "uniform", "More coke in the centre": "centre coke", "More coke at the wall": "wall coke",
                "From the charging program (v6)": "charging"}
-DIM_LABELS = {"1D": "1-D (height)", "2D": "2-D (height × radius)"}
+DIM_LABELS = {"1D": "1-D (height)", "2D": "2-D rings (height × radius)", "2DY": "2-D grid, Yagi 1982"}
 
 PARAMETER_FIELDS = {
     "Burden in the bed": [
@@ -515,7 +517,7 @@ def compare_kpis(res):
              ("Slag (t/hr)", f"{res['Ws'] / 1e3:.1f}"),
              ("Heat balance", HEAT_METHOD_SHORT.get(res["P_used"].get("heat_method", "paper"), "?")),
              ("Kinetics", "later onset" if res["P_used"].get("kinetics") == "high_E" else "paper"),
-             ("Dimension", "2-D" if res.get("dim") == "2D" else "1-D")]
+             ("Dimension", ("2-D grid (Yagi 1982)" if res.get("method") == "yagi_grid" else "2-D rings") if res.get("dim") == "2D" else "1-D")]
     return extra[3:] + [("Model", res["P_used"].get("model", "1967")), ("Mode", res.get("mode", "analyse")),
             ("T₀ (K)", f"{s['top gas temperature T0 (K)']:.1f}"),
             ("CO / CO₂ at top", f"{s['top CO x0']:.3f} / {s['top CO2 y0']:.3f}"),
@@ -580,6 +582,17 @@ def export_excel(path, case, res):
             import bf2d
             pd.DataFrame(bf2d.ring_table(res)).to_excel(xw, sheet_name="Rings (2-D)", index=False)
             pd.DataFrame(bf2d.kpis(res), columns=["result", "value"]).to_excel(xw, sheet_name="2-D summary", index=False)
+            g = res.get("grid")
+            if g is not None:                                  # v8.1: gas flow field of the Yagi grid
+                rows = []
+                for i in range(len(g["r_mid"])):
+                    for j, z in enumerate(g["Z"]):
+                        rows.append({"column": i + 1, "r/R": g["r_mid"][i], "z (m)": z, "pressure (kgf/m2)": g["P"][i][j],
+                                     "gas flow up (Nm3/hr)": g["Fn"][i][j],
+                                     "gas to next column outward (Nm3/hr)": g["Frad"][i][j] if i < len(g["r_mid"]) - 1 else 0.0,
+                                     "gas T (K)": res["rings"][i]["T"][j], "solid t (K)": res["rings"][i]["t"][j],
+                                     "CO": res["rings"][i]["x"][j], "CO2": res["rings"][i]["y"][j]})
+                pd.DataFrame(rows).to_excel(xw, sheet_name="Grid gas flow (Yagi)", index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = max(12, min(48, max(len(str(c.value or "")) for c in col) + 2))
@@ -603,5 +616,8 @@ def load_case(path):
     for k in ("geometry", "inputs", "solver", "material_source"):
         merged = copy.deepcopy(base[k]); merged.update(case.get(k, {})); case[k] = merged
     case.setdefault("mode", "analyse"); case.setdefault("dim", "1D")
+    if case["inputs"].get("gas_flow") == "yagi":            # v8 files: Yagi gas flow on rings -> v8.1 Yagi grid
+        case["inputs"]["gas_flow"] = "split"
+        if case["dim"] == "2D": case["dim"] = "2DY"
     case.setdefault("name", os.path.splitext(os.path.basename(path))[0])
     return case

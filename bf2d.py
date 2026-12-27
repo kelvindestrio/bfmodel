@@ -45,8 +45,12 @@ def wall_share(P, k, n):
     v6.2 default ("fade"): the loss per unit area fades exponentially with the distance from the wall,
     w(r) ~ exp(-(R - r) / lambda), lambda = P['wall_layer'] m at the belly. Smooth across the rings and independent of
     how many rings are used. "layer" (v6.0-6.1): spread evenly over a wall layer of that thickness (gives a step)."""
+    return wall_share_edges(P, np.sqrt(k / n), np.sqrt((k + 1) / n))
+
+
+def wall_share_edges(P, r_in, r_out):
+    """Share of the wall heat loss taken by the annulus r_in..r_out (r/R) (v8.1: also for the equal-width Yagi grid)."""
     R = P["geo"]["D_belly"] / 2; lam = max(float(P.get("wall_layer", 1.0)), 1e-3) / R
-    r_in, r_out = np.sqrt(k / n), np.sqrt((k + 1) / n)
     if P.get("wall_loss_shape", "fade") == "layer":
         rl = max(0.0, 1.0 - lam)
         overlap = max(0.0, r_out ** 2 - max(r_in, rl) ** 2)
@@ -55,9 +59,10 @@ def wall_share(P, k, n):
     return float((F(r_out) - F(r_in)) / F(1.0))
 
 
-def ring_parameters(P, k, n, ore_f, gas_share):
-    """Parameter dictionary of ring k (0 = centre) of n equal-area rings."""
-    a = 1.0 / n; o = ore_f[k]
+def ring_parameters(P, k, n, ore_f, gas_share, edges=None):
+    """Parameter dictionary of ring k (0 = centre) of n equal-area rings. v8.1: edges = (r_in, r_out) (r/R) for an
+    annulus of any width (the columns of the Yagi grid)."""
+    a = 1.0 / n if edges is None else edges[1] ** 2 - edges[0] ** 2; o = ore_f[k]
     Q = copy.deepcopy(P)
     vol = P["bed_volumes"]; v_tot = sum(vol.values())
     v_ore = sum(vol.get(kk, 0.0) for kk in ORE_VOLS) / v_tot        # ore-bearing share of the bed volume
@@ -88,7 +93,7 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     Q["geo"] = m.complete_geometry(geo)
     Q["dust_ratio"] = P["dust_ratio"]
     Q = m.add_derived(Q)
-    Q["Qw"] = max(P["Qw"] * wall_share(P, k, n), 1e-6)              # wall loss: only rings inside the wall layer
+    Q["Qw"] = max(P["Qw"] * (wall_share(P, k, n) if edges is None else wall_share_edges(P, *edges)), 1e-6)              # wall loss: only rings inside the wall layer
     Q["ref"] = m.reference_charge(Q)
     Q["ring"] = k
     return Q
@@ -426,8 +431,9 @@ def kpis(res):
     mode = "estimate (charge from 1-D)" if res.get("mode") == "estimate" else "analyse"
     import bfcase
     hm = bfcase.HEAT_METHOD_SHORT.get(res["P_used"].get("heat_method", "paper"), "?")
-    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D ({len(rt)} rings) · {mode} · heat balance: {hm}"),
-            ("Pig iron rate (all rings)", f"{Wp / 1e3:.1f} t/hr"),
+    grid = res.get("method") == "yagi_grid"; unit = "columns" if grid else "rings"
+    rows = [("Model / mode", f"{res['P_used'].get('model', '1967')} · 2-D {'grid, Yagi 1982' if grid else 'rings'} ({len(rt)} {unit}) · {mode} · heat balance: {hm}"),
+            (f"Pig iron rate (all {unit})", f"{Wp / 1e3:.1f} t/hr"),
             ("Ore / coke charge", f"{res['P_used']['W_ore'] / 1e3:.1f} / {res['P_used']['W_coke'] / 1e3:.1f} t/hr"),
             ("Top gas temperature T₀ (mixed)", f"{T0:.1f} K"), ("Top gas CO / CO₂ (mixed)", f"{x0:.3f} / {y0:.3f}"),
             ("CO utilisation (mixed)", f"{100 * y0 / (x0 + y0):.1f} %"),
@@ -436,14 +442,16 @@ def kpis(res):
             ("Melting starts centre → wall", " / ".join(f"{r['melting starts at z (m)']:.1f}" for r in rt) + " m"),
             ("Gas share centre → wall", " / ".join(f"{100 * r['gas share']:.0f}" for r in rt) + " %"),
             ("Pressure drop", f"{np.mean([r['pressure drop (kgf/m2)'] for r in rt]):.0f} kgf/m²"),
-            ("2-D gas flow", (f"Yagi (1982): pressure solved in 2-D, gas crossing between rings up to "
-                              f"{100 * res['yagi']['lateral']:.0f} % of the blast" if res.get("yagi") else
+            ("2-D gas flow", (f"Yagi (1982) grid: pressure and gas solved on the r–z grid; {100 * res['grid']['lateral']:.0f} % of the gas "
+                              f"leaves the top in another column than it entered" if grid else
+                              f"v8 Yagi pressure on rings, up to {100 * res['yagi']['lateral']:.0f} % crossing" if res.get("yagi") else
                               "same pressure drop in every ring, gas straight up (v7)")),
             ("Top dust (calculated)", f"{res['P_used']['W_dust'] / 1e3:.2f} t/hr")]
     h = res.get("hearth")
     if h:
         rows += [("Hot metal T (hearth)", f"{h['T_hm']:.0f} K"),
                  ("Hot metal C / Si / Mn", f"{h['C']:.2f} / {h['Si']:.2f} / {h['Mn']:.2f} %")]
-    rows += [("Solver", ("gas split converged" if res["split_converged"] else ("stopped by user" if res.get("stopped") else
-              "gas split NOT converged")) + f", {len(res['split_history'])} splits, {res['seconds_total']:.0f} s")]
+    what = ("grid converged" if res["split_converged"] else ("stopped by user" if res.get("stopped") else "grid NOT converged")) \
+        if grid else ("gas split converged" if res["split_converged"] else ("stopped by user" if res.get("stopped") else "gas split NOT converged"))
+    rows += [("Solver", what + f", {len(res['split_history'])} {'sweeps' if grid else 'splits'}, {res['seconds_total']:.0f} s")]
     return rows
