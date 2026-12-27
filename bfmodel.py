@@ -219,13 +219,15 @@ def _base_parameters(furnace="A"):
              cz_voidage=0.10,         # -  v8 yagi: voidage of the softened ore layers [Yagi 1982, Table 2]
              raceway_zone=0.3,        # m  v8 yagi: height above the tuyeres kept as open coke (raceway)
              yagi_iter=14,            # v8 yagi: most rounds of ring model <-> 2-D gas flow
-             n_cols=16,               # v8.1 2-D grid (Yagi 1982): number of equal-width columns, centre -> wall
+             n_cols=32,               # v8.1 2-D grid (Yagi 1982): number of equal-width columns, centre -> wall (v9: 32)
              band_relax=0.25, source_relax=0.5,
              layers=True,             # v8.3 grid: ore and coke layers in every cell (False: mixed bed)
              deadman=True, dm_radius=0.5, dm_height=3.0,
              cz_mode="graded",        # v8.5 grid: ore layers close from softening (t_soften) to melting; "melting" = v8.3
              eps_ore=0.36, eps_coke=0.45,   # v8.5 grid: layer voidages for the gas flow [Yagi 1982, Table 2]
-             layer_scale=1.0)         # v8.5 grid: layer thickness x this (1 = one charge per ore + coke pair)   # v8.3 grid: dead zone at the bottom centre (r/R, m)   # v8.1 grid: under-relaxation of the melting band and the reaction sources
+             layer_scale=2.0,         # v8.5 grid: layer thickness x this (1 = one charge per ore + coke pair; v9: 2)
+             yagi_start_rings=8,      # v9: rings of step 2 (1-D -> rings -> Yagi grid)
+             grid_rows=301)           # v9: rows of the Yagi grid (the 1-D and ring steps use the solver's height points)
     # ---- 6. model switches (default = pure 1967) ----
     P.update(k2_A=2.99e13, k2_E=80000.0,        # solution-loss k2, Eq. 25  (Paper 4: 1e12, 59000)
              pressure_in_rates=False,           # 1967: 273 x / 22.4 t ; Paper 4: x P' 273 / 22.4 t

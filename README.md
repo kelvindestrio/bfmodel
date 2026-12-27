@@ -1,4 +1,4 @@
-# Blast Furnace Model 8.5 (desktop program)
+# Blast Furnace Model 9.0 (desktop program)
 
 A Windows program for the blast furnace model of **Muchi (1967)** and **Yagi & Muchi (1970)**, now with:
 
@@ -81,7 +81,7 @@ temperatures, furnace and streams, flow and pressure, reactions, burden, maps), 
 (traffic-light checks with sources), **Compare** (runs side by side with the plant / paper values). **Export ▾** saves a plot or everything to Excel.
 
 **Model (top bar)**: "1-D (height)", "2-D rings" (each ring a 1-D column, blast shared for the same pressure drop) or
-"2-D grid, Yagi 1982" (v8.1: one r–z grid of equal-width columns; pressure and gas solved on the whole grid with
+"2-D grid, Yagi 1982" (v9: solved in three steps, 1-D → 8 rings → mesh; one r–z grid of equal-width columns; pressure and gas solved on the whole grid with
 Ergun's equation after Yagi, Takeda & Omori, Trans. ISIJ 22 (1982) 884; ore and coke layers in every cell; solids as
 potential flow around a dead zone; plots drawn on the mesh). The kinetics model (1967 / 1970a / 1970b) is chosen separately and works with all three.
 

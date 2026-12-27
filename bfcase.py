@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "8.5"
+APP_VERSION = "9.0"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -103,8 +103,12 @@ DUST_FIELD = ("dust_ratio", "Top dust (calculated from)", "kg per t charge", 1e3
 DIST_FIELDS = {
     "Burden distribution along the radius (2-D only)": [
         ("n_rings", "Number of rings (centre → wall)", "–", 1, 0, 2, 16, 1, "2-D rings only. Equal-area rings. More rings = finer radial detail, longer run (each ring is one column)."),
-        ("n_cols", "Grid columns, Yagi (centre → wall)", "–", 1, 0, 4, 40, 1,
-         "2-D grid (Yagi 1982) only. Columns of equal width. 16 columns take about 8-10 min; the time grows about with the number."),
+        ("n_cols", "Grid columns, Yagi (centre → wall)", "–", 1, 0, 4, 48, 1,
+         "2-D grid (Yagi 1982) only. Columns of equal width (v9 default 32). The time grows about with columns × rows."),
+        ("grid_rows", "Grid rows, Yagi (stock line → tuyeres)", "–", 1, 0, 51, 501, 10,
+         "2-D grid (Yagi 1982) only. Rows of the mesh (v9 default 301). The 1-D and ring steps use the solver's height points."),
+        ("yagi_start_rings", "Rings of step 2 (before the Yagi grid)", "–", 1, 0, 2, 16, 1,
+         "v9: the grid run is solved in three steps, 1-D → rings → Yagi grid. More rings give a better start, but take longer."),
         ("oc_strength", "Strength of the ore/coke profile", "%", 100, 0, 0, 60, 5, "How much the ore share of the centre and wall rings differs from the mean."),
         ("wall_layer", "Wall heat loss fades over", "m", 1, 2, 0.1, 4.0, 0.1,
          "v6.2: the wall heat loss per m² fades exponentially with the distance from the wall over this length (at the "

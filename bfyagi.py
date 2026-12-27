@@ -283,7 +283,7 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
     """Solve the r-z grid model (v8.3). Returns a 2-D result: columns of the grid in res['rings'] (for the tables and
     the 1-D style plots) and the whole field in res['grid'] (mesh, layers, dead zone, solid and gas flow)."""
     tic = time.time(); P = dict(P); nr = int(nr or P.get("n_cols", 16)); geo = P["geo"]
-    H = geo["H"]; n_grid = int(solver.get("n_grid", 201)); Z = np.linspace(0, H, n_grid); N = n_grid; h = H / (N - 1)
+    H = geo["H"]; n_grid = int(P.get("grid_rows") or solver.get("n_grid", 201)); Z = np.linspace(0, H, n_grid); N = n_grid; h = H / (N - 1)
     edges = grid_edges(nr); a = edges[1:] ** 2 - edges[:-1] ** 2; mid = 0.5 * (edges[1:] + edges[:-1])
     ore_f, chg = column_ore_factors(P, edges)
     Rz = np.array([m.diameter(z, geo) / 2 for z in Z]); Acell = np.pi * Rz[None, :] ** 2 * a[:, None]
@@ -300,9 +300,12 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
     def report(d):
         if callback is not None and callback(d) is False:
             stop[0] = True
-    # ---- first guess: the whole furnace as 1-D
-    start = init if (init is not None and init.get("grid") is not None and len(init["rings"]) == nr) else None
-    if start is None:
+    # ---- first guess: a previous grid result, a ring result (v9: mapped onto the columns), or the whole furnace as 1-D
+    start = init if (init is not None and init.get("grid") is not None and len(init["rings"]) == nr
+                     and len(init["rings"][0]["Z"]) == N) else None
+    rstart = init if (start is None and init is not None and init.get("dim") == "2D" and init.get("grid") is None) else None
+    base = None
+    if start is None and rstart is None:
         cb = None
         if callback is not None:
             def cb(it, Zb, prof, row):
@@ -316,12 +319,24 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
     gas = {k: np.zeros((nr, N)) for k in ("T", "x", "y", "w", "P")}
     solt = {k: np.zeros((nr, N)) for k in m.SOLID_KEYS}                         # solids along the tubes
     tinfo = []
-    for i in range(nr):
-        src = base if start is None else start["rings"][i]
-        for k in gas: gas[k][i] = np.interp(Z, src["Z"], src[k])
-        for k in solt: solt[k][i] = np.interp(Z, src["Z"], src[k])
-        tinfo.append(dict(z_melt=float(src["z_melt"]), z_melt_end=float(src["z_melt_end"]), m_end=float(src.get("melted_fraction", 1.0))))
-    Fcell = (np.outer(a, np.interp(Z, base["Z"], base["F"])) if start is None else np.array(start["grid"]["Fn"]))
+    if rstart is not None:                                  # ring profiles -> grid columns (by radius)
+        rm = np.asarray(rstart["r_mid"]); rr = rstart["rings"]
+        for k in list(gas) + list(solt):
+            V_ = np.array([np.interp(Z, q["Z"], q[k]) for q in rr])
+            for j in range(N):
+                (gas if k in gas else solt)[k][:, j] = np.interp(mid, rm, V_[:, j])
+        zm = np.interp(mid, rm, [q["z_melt"] for q in rr]); ze = np.interp(mid, rm, [min(q["z_melt_end"], H + 1.0) for q in rr])
+        tinfo = [dict(z_melt=float(zm[i]), z_melt_end=float(ze[i]), m_end=1.0) for i in range(nr)]
+        Ar = np.array([[m.area(z, q["P_used"]["geo"]) for z in Z] for q in rr])
+        flux = np.array([np.interp(Z, q["Z"], q["F"]) for q in rr]) / Ar
+        Fcell = np.array([[np.interp(mid[i], rm, flux[:, j]) for j in range(N)] for i in range(nr)]) * Acell
+    else:
+        for i in range(nr):
+            src = base if start is None else start["rings"][i]
+            for k in gas: gas[k][i] = np.interp(Z, src["Z"], src[k])
+            for k in solt: solt[k][i] = np.interp(Z, src["Z"], src[k])
+            tinfo.append(dict(z_melt=float(src["z_melt"]), z_melt_end=float(src["z_melt_end"]), m_end=float(src.get("melted_fraction", 1.0))))
+        Fcell = (np.outer(a, np.interp(Z, base["Z"], base["F"])) if start is None else np.array(start["grid"]["Fn"]))
     nflux = None; rt_old = None; t_perm = None; hist = []; T_hist = []; conv = False; hres = None; grid = None
     wgs = bool(P.get("wgs_rate")); g = a.copy()
     rkeys = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "q4g")
@@ -445,7 +460,9 @@ def solve_yagi(P, nr=None, init=None, verbose=True, callback=None, max_iter=400,
     res.update(dim="2D", method="yagi_grid", gas_flow="grid", rings=cols, area_share=a, gas_share=g_, ore_factor=ore_f,
                charging=chg, r_out=edges[1:], r_mid=mid, split_history=hist, profile=P.get("oc_profile", "uniform"),
                strength=P.get("oc_strength", 0.2), stopped=stop[0], workers=1, split_converged=conv,
-               seconds_total=sec, mode="analyse", grid=grid, history=pd.DataFrame(hist))
+               seconds_total=sec, mode="analyse", grid=grid, history=pd.DataFrame(hist),
+               start=(f"ring result ({len(rstart['rings'])} rings)" if rstart is not None
+                      else ("previous grid result" if start is not None else "1-D")))
     if hres is not None:
         res["hearth"] = hres
     return res
@@ -474,6 +491,55 @@ def _columns(P, nr, ore_f, a, edges, Z, gas, solt, ov, covered, phi_t, tinfo, hi
                         wd=gas["w"][i], Fb0=Q["Fb"])
         cols.append(_column_result(Q, ctx, mb, Ws, rw, Z, gas, sol, i, info, hist, conv, sec))
     return cols
+
+
+def solve_v9(P, mode="analyse", callback=None, verbose=True, n_rings=None, nr=None, max_iter=500, ring_split=4, init=None,
+             steps_max_iter=None, **solver):
+    """v9: the 2-D grid model solved in three steps, each one the start of the next:
+      1. 1-D shaft + hearth (in Estimate mode it also finds the ore and coke rates),
+      2. 2-D rings (n_rings, default 8): the radial shape (centre hotter, softening line higher in the centre),
+      3. 2-D Yagi grid (nr columns x grid_rows rows), started from the ring profiles: the final result.
+    The final answer is that of step 3 (the earlier steps only give it a good start). All three results are kept in
+    res['steps'] = {'1D': ..., 'rings': ...} so they can be compared with the same inputs.
+    init: a previous v9 result (warm start of all three steps) or a 1-D result (start of step 1)."""
+    prev = init.get("steps") if (init is not None and init.get("steps")) else None
+    i1 = prev["1D"] if prev else (init if (init is not None and init.get("dim") != "2D") else None)
+    tic = time.time(); P = dict(P); n_rings = int(n_rings or P.get("yagi_start_rings", 8))
+    s1 = {k: v for k, v in solver.items() if k in ("n_grid", "drift_tol", "window")}
+    if steps_max_iter: s1["max_iter"] = int(steps_max_iter)          # sweeps per 1-D solve in steps 1 and 2 (tests)
+    def stage(i, text):
+        if callback is not None and callback(dict(stage=i, text=text)) is False:
+            raise RuntimeError("Stopped by the user.")
+        if verbose: print(f"== step {i}/3: {text} ({time.time() - tic:.0f} s)")
+    def cb1(it, Z, prof, row):
+        return None if callback is None else callback(dict(ring=-1, n=0, step=-1, it=it, Z=Z, prof=prof, row=row))
+    # 1. 1-D + hearth
+    stage(1, "1-D model with the hearth")
+    r1 = bh.solve_1d_with_hearth(P, mode=mode, init=i1, callback=cb1 if callback else None, verbose=False, **s1)
+    if r1.get("stopped"):
+        raise RuntimeError("Stopped by the user during the 1-D step (no 2-D result yet).")
+    P1 = dict(r1["P_used"])
+    if mode == "estimate": P1["_estimate"] = True
+    # 2. rings
+    stage(2, f"2-D rings ({n_rings} rings)")
+    i2 = prev["rings"] if (prev and len(prev["rings"]["rings"]) == n_rings) else r1
+    r2 = bf2d.solve_2d(dict(P1, gas_flow="split"), n=n_rings, max_split=ring_split, verbose=False, init=i2,
+                       callback=callback, **s1)
+    if r2.get("stopped"):
+        raise RuntimeError("Stopped by the user during the ring step (no grid result yet).")
+    P2 = dict(r2["P_used"]); P2["gas_flow"] = "split"
+    # 3. Yagi grid
+    stage(3, f"2-D Yagi grid ({int(nr or P2.get('n_cols', 32))} columns × {int(P2.get('grid_rows') or s1.get('n_grid', 201))} rows)")
+    i3 = init if (prev and init.get("grid") is not None and len(init["rings"]) == int(nr or P2.get("n_cols", 32))) else r2
+    r3 = solve_yagi(P2, nr=nr, init=i3, verbose=verbose, callback=callback, max_iter=max_iter,
+                    **{k: v for k, v in s1.items() if k != "max_iter"})
+    for r_ in (r1, r2, r3):
+        r_["mode"] = mode
+    r3["steps"] = {"1D": r1, "rings": r2}
+    r3["seconds_pipeline"] = time.time() - tic
+    if mode == "estimate":
+        r3["estimate_1d"] = dict(W_ore=P1["W_ore"], W_coke=P1["W_coke"], outer=r1.get("outer"))
+    return r3
 
 
 def solve_yagi_estimate(P, callback=None, verbose=True, **solver):

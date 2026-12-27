@@ -3,6 +3,18 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 9.0 (2026-12-28) — the Yagi grid solved in three steps: 1-D → rings → mesh
+- **Model "2-D grid, Yagi 1982" now runs three steps**, each one the start of the next:
+  1. 1-D shaft + hearth (in Estimate mode it also finds the ore and coke rates);
+  2. 2-D rings (8 by default, input "Rings of step 2"): the radial shape;
+  3. 2-D Yagi grid, started from the ring profiles (mapped onto the columns): the final result.
+  The final answer is that of step 3; the first two only give it a good start. The 1-D and ring results of the same run
+  are kept and appear in the run list too, so the three models can be compared with exactly the same inputs
+  (Compare tab, Balances tab).
+- New defaults for the grid: 32 columns × 301 rows (input "Grid rows"), layers 2 charges thick.
+- A previous v9 run is a warm start for all three steps.
+- The progress page shows which step is running.
+
 ## 8.5 (2026-12-28) — thicker cohesive zone, Yagi layer voidages, finer mesh
 - **Cohesive zone from softening to melting** (Yagi grid): the ore layers now start to close at the softening
   temperature (1373 K) and their voidage falls smoothly to 0.10 when melting starts, so the cohesive zone is a thick

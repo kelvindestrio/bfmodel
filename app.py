@@ -277,20 +277,16 @@ class SolverWorker(QObject):
             s = self.solver
             opts = dict(n_grid=int(s["n_grid"]), drift_tol=float(s["drift_tol"]), window=int(s["window"]),
                         max_iter=int(s["max_iter"]), verbose=False, callback=cb)
-            if self.dim == "2DY":                                 # v8.1: 2-D grid, gas flow of Yagi (1982)
+            if self.dim == "2DY":                                 # v9: 1-D -> 2-D rings -> 2-D Yagi grid
                 def cb3(d):
-                    if "grid_sweep" in d:
+                    if any(k in d for k in ("grid_sweep", "stage", "split", "split_start", "ring_done")):
                         self.progress.emit(dict(d)); return not self._stop
                     if d["it"] == 0:
                         self.progress.emit(dict(ring=d["ring"], n=d["n"], step=d["step"], grid=True))
                     return cb(d["it"], d["Z"], d["prof"], d["row"])
-                o3 = dict(n_grid=opts["n_grid"], drift_tol=opts["drift_tol"], verbose=False, callback=cb3)
-                init = self.init if (self.init is not None and self.init.get("method") == "yagi_grid") else None
-                if self.mode == "estimate":
-                    res = bfyagi.solve_yagi_estimate(self.P, **o3)
-                else:
-                    res = bfyagi.solve_yagi(self.P, init=init if init is not None else (
-                        self.init if (self.init is not None and self.init.get("dim") != "2D") else None), **o3)
+                o3 = dict(n_grid=opts["n_grid"], drift_tol=opts["drift_tol"], window=opts["window"], verbose=False, callback=cb3)
+                init = self.init if (self.init is not None and (self.init.get("steps") or self.init.get("dim") != "2D")) else None
+                res = bfyagi.solve_v9(self.P, mode=self.mode, init=init, **o3)
                 self.finished.emit(res); return
             if self.dim == "2D":
                 def cb2(d):
@@ -783,8 +779,8 @@ class QuickTab(QWidget):
         for key, (lab, sp) in self.dim_rows.items():
             on = (key == "n_rings") == (dim == "2D"); lab.setVisible(on); sp.setVisible(on)
         self.ring_box.setTitle("2-D grid (Yagi 1982)" if dim == "2DY" else "2-D rings")
-        self.ring_hint.setText("Equal-width columns; gas and pressure are solved on the whole r–z grid, solids move straight "
-                               "down. 16 columns take about 8-10 min." if dim == "2DY" else
+        self.ring_hint.setText("Three steps: 1-D → 8 rings → Yagi grid (32 columns × 301 rows by default). Gas and pressure are "
+                               "solved on the whole mesh; ore/coke layers; solids flow around a dead zone. About 30-40 min." if dim == "2DY" else
                                "Each ring is a 1-D column with its own share of the blast. 8 rings take about 4 min.")
         pre = self.main.case.get("preset", "A")
         for f, b in self.fbtn.items(): b.setChecked(f == pre)
@@ -1137,6 +1133,10 @@ class ProgressPage(QWidget):
         self.log.appendPlainText(f"{time.time() - self.t_start:6.1f} s  {text}")
 
     def update(self, d):
+        if "stage" in d:                                     # v9: step 1, 2 or 3 of the Yagi grid run
+            self.title.setText(f"Step {d['stage']} of 3: {d['text']} …"); self.write(f"── step {d['stage']} of 3: {d['text']}")
+            self.bar.setValue(0); self.d_first = None
+            return
         if "grid_sweep" in d:                                # v8.1 grid: one sweep (solids, rates, pressure, gas) done
             r = d["row"]; it = d["grid_sweep"]; drift = r.get("drift", float("inf"))
             self.title.setText(f"2-D grid (Yagi 1982): sweep {it + 1}, {d['n']} columns …")
@@ -1879,8 +1879,9 @@ class MainWindow(QMainWindow):
         if dim == "2D":
             self.progress.write(f"2-D ring model: {int(P.get('n_rings', 4))} rings, ore/coke profile '{P.get('oc_profile', 'uniform')}'")
         if dim == "2DY":
-            self.progress.write(f"2-D grid model (gas flow of Yagi 1982): {int(P.get('n_cols', 16))} equal-width columns × "
-                                f"{int(solver['n_grid'])} heights, ore/coke profile '{P.get('oc_profile', 'uniform')}'")
+            self.progress.write(f"v9 three steps: 1-D + hearth → 2-D rings ({int(P.get('yagi_start_rings', 8))}) → 2-D Yagi grid "
+                                f"({int(P.get('n_cols', 32))} columns × {int(P.get('grid_rows') or solver['n_grid'])} rows), "
+                                f"ore/coke profile '{P.get('oc_profile', 'uniform')}'")
         self.thread = QThread(self); self.worker = SolverWorker(P, init, solver, mode, dim); self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.progress.update)
@@ -1902,8 +1903,15 @@ class MainWindow(QMainWindow):
 
     def run_finished(self, res):
         self.progress.done(res)
+        st = res.get("steps")
+        if st:                                               # v9: the 1-D and ring steps are kept as runs too (same inputs)
+            for tag, r_ in (("1-D step", st.get("1D")), (f"2-D rings step, {len(st['rings']['rings'])} rings", st.get("rings"))):
+                if r_ is None: continue
+                lab = (f"{len(self.runs) + 1} · {self.run_case['name']} [{r_['P_used'].get('model', '1967')}, {res.get('mode', 'analyse')}, "
+                       f"{tag}] · {datetime.now():%H:%M}")
+                self.runs.append((lab, self.run_case, r_)); self.result.add_run(lab)
         label = (f"{len(self.runs) + 1} · {self.run_case['name']} [{res['P_used'].get('model', '1967')}, {res.get('mode', 'analyse')}, "
-                 f"{'2-D' if res.get('dim') == '2D' else '1-D'}]"
+                 f"{('2-D Yagi grid' if res.get('method') == 'yagi_grid' else '2-D') if res.get('dim') == '2D' else '1-D'}]"
                  f" · {datetime.now():%H:%M}")
         if not res["converged"]: label += " (not converged)"
         self.runs.append((label, self.run_case, res)); self.result.add_run(label); self.go(2)
@@ -2007,8 +2015,8 @@ def selftest():
             w.run_case = copy.deepcopy(w.case); w.run_finished(got[0]); app.processEvents()
             out.append(f"worker {dim}: ok")
         # v8.1: 2-D grid model (Yagi 1982), short run with 3 columns and 3 sweeps; both 2-D plots
-        P8 = bc.params_from_case(dict(w.case, inputs=dict(w.case["inputs"], n_cols=3)))
-        r8 = bfyagi.solve_yagi(P8, nr=3, max_iter=3, verbose=False)
+        P8 = bc.params_from_case(dict(w.case, inputs=dict(w.case["inputs"], n_cols=3, grid_rows=61)))
+        r8 = bfyagi.solve_v9(P8, n_rings=2, nr=3, max_iter=3, ring_split=1, verbose=False, n_grid=61, steps_max_iter=60)
         w.run_case = copy.deepcopy(w.case); w.run_finished(r8); app.processEvents()
         for i in range(w.result.tabs.count()):
             w.result.tabs.setCurrentIndex(i); app.processEvents()
@@ -2019,7 +2027,8 @@ def selftest():
                     for _ in range(n_p): pp._step(1); app.processEvents()               # v8.2: every plot one by one
                     pp.pbox.setCurrentIndex(n_p - 1); app.processEvents()               # and all together
                     out.append(f"2-D sheet {k + 1}: {n_p - 1} plots, one at a time OK")
-        out.append(f"2-D grid Yagi (3 columns, 3 sweeps): top gas {r8['T'][0]:.0f} K, pressure drop {r8['grid']['dp']:.0f} kgf/m²")
+        out.append(f"v9 three steps (1-D → 2 rings → 3-column grid): top gas {r8['T'][0]:.0f} K, pressure drop {r8['grid']['dp']:.0f} kgf/m², "
+                   f"steps kept: {list(r8['steps'])}, runs in list: {len(w.runs)}")
         w.dim_box.setCurrentIndex(2); app.processEvents(); w.dim_box.setCurrentIndex(0); app.processEvents()
         # v7: the simple view (quick setup, fewer tabs and plots), 1-D and 2-D results
         w.expert_box.setChecked(False); app.processEvents()
