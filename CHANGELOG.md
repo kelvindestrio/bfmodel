@@ -3,6 +3,12 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 6.1 (2026-12-27)
+- **Cleaner 2-D plot**: isotherms in cyan (visible on dark and bright colours) and labelled only every 200 K (zoom:
+  100 K); lines of equal ore reduction white with a dark edge; cohesive zone as a green outline instead of hatching;
+  the zoom fills its panel; one legend under the title instead of a long text line; the gas share panel replaced by
+  "ore reduction at the tuyeres" (the gas share is still in the ring table).
+
 ## 6.0 (2026-12-27)
 For checking a new furnace design. B.F. (A) and B.F. (D) stay as presets; with no PCI, no burden mix and the
 assumed-profile 2-D option the results are the same as 5.0.

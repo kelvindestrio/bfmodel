@@ -466,78 +466,91 @@ def _cz_polygon(res, geo):
     return np.concatenate([XU, XL[::-1]]), np.concatenate([ZU, ZL[::-1]])
 
 
-def _iso(ax, xx, zz, img, levels, fmt, color="white"):
+ISO_COL = "#3FD8FF"      # isotherms: cyan, visible on both the dark and the bright end of "inferno"
+CZ_COL = "#9BFF3D"       # cohesive zone outline: bright green
+FS_COL = "white"         # lines of equal ore reduction on "viridis"
+
+
+def _iso(ax, xx, zz, img, levels, fmt, color=ISO_COL, label_every=1, lw=0.9):
+    import matplotlib.patheffects as pe
     lev = [l for l in levels if float(img.min()) < l < float(img.max())]
     if lev:
-        cs = ax.contour(xx, zz, img, levels=lev, colors=color, linewidths=0.7, alpha=0.85)
-        ax.clabel(cs, fmt=fmt, fontsize=6.5, inline=True)
+        cs = ax.contour(xx, zz, img, levels=lev, colors=color, linewidths=lw)
+        if color == FS_COL:
+            cs.set(path_effects=[pe.withStroke(linewidth=lw + 1.2, foreground="black")])
+        ax.clabel(cs, levels=lev[::label_every], fmt=fmt, fontsize=7, inline=True, inline_spacing=3)
 
 
 def plot_2d(fig, res):
-    """r-z maps with isotherms / iso-lines, a zoom of the cohesive zone, and profiles along the radius."""
+    """2-D result: three r-z maps (gas T, solid t, ore reduction) on top; below a zoom of the cohesive zone and
+    three profiles along the radius. Isotherms cyan, cohesive zone green, few labels."""
+    from matplotlib.lines import Line2D
     fig.clear(); prep(fig)
     geo = res["P_used"]["geo"]; H = geo["H"]
-    gs = fig.add_gridspec(2, 4, height_ratios=[1.75, 1.0], width_ratios=[1, 1, 1, 1.45], wspace=0.32, hspace=0.32,
-                          left=0.05, right=0.985, top=0.92, bottom=0.06)
+    gs = fig.add_gridspec(2, 4, height_ratios=[1.6, 1.0], wspace=0.30, hspace=0.30,
+                          left=0.05, right=0.985, top=0.90, bottom=0.06)
     zz, r = outline(geo, 360); xx = np.linspace(-r.max(), r.max(), 281)
     cx, cz = _cz_polygon(res, geo); lx, lz = cohesive_line(res, geo)
     soft, m1, m2, ts = cohesive_bounds(res)
-    isoT = list(range(500, 2400, 100))
-    maps = [("T", "inferno", "gas temperature T (K)", isoT, "%d"), ("t", "inferno", "solid temperature t (K)", isoT, "%d"),
-            ("fs", "viridis", "ore reduction f_s", [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95], "%.2g")]
-    for i, (key, cmap, lab, lev, fmt) in enumerate(maps):
-        ax = fig.add_subplot(gs[0, i])
+    maps = [("T", "inferno", "gas temperature T (K)", list(range(600, 2400, 200)), "%d", ISO_COL),
+            ("t", "inferno", "solid temperature t (K)", list(range(600, 2400, 200)), "%d", ISO_COL),
+            ("fs", "viridis", "ore reduction f_s (–)", [0.2, 0.4, 0.6, 0.8, 0.95], "%.2g", FS_COL)]
+    top = [gs[0, 0], gs[0, 1], gs[0, 2]]
+    for i, (key, cmap, lab, lev, fmt, col) in enumerate(maps):
+        ax = fig.add_subplot(top[i])
         img = _ring_image(res, key, zz, xx, geo)
-        im = ax.pcolormesh(xx, zz, img, cmap=cmap, shading="auto")
-        _iso(ax, xx, zz, img, lev, fmt, "white" if key != "fs" else "black")
+        im = ax.pcolormesh(xx, zz, img, cmap=cmap, shading="auto", rasterized=True)
+        _iso(ax, xx, zz, img, lev, fmt, col)
         ax.plot(r, zz, color=TH["outline"], lw=1); ax.plot(-r, zz, color=TH["outline"], lw=1)
-        ax.fill(cx, cz, facecolor="none", edgecolor="#7FD3FF", lw=1.3, hatch="///")
-        ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(lab, fontsize=9.5)
+        ax.plot(cx, cz, color=CZ_COL, lw=1.6)
+        ax.set_ylim(H, 0); ax.set_aspect("equal"); ax.grid(False); ax.set_title(lab, fontsize=10)
         ax.set_xlabel("radius (m)")
-        if i == 0: ax.set_ylabel("depth z (m)")
+        if i == 0: ax.set_ylabel("depth below stock line (m)")
         else: ax.tick_params(labelleft=False)
-        fig.colorbar(im, ax=ax, shrink=0.7, pad=0.02)
-    # zoom on the cohesive zone: solid temperature with dense isotherms
+        cb = fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02); cb.ax.tick_params(labelsize=7.5)
+    # zoom on the cohesive zone (top right, full height of the first row)
     ax = fig.add_subplot(gs[0, 3])
-    z0 = max(0.0, min(soft.min(), m1.min()) - 3.0)
+    z0 = max(0.0, min(soft.min(), m1.min()) - 2.5)
     zz2 = np.linspace(z0, H, 320); r2 = np.array([m.diameter(z, geo) / 2 for z in zz2]); xx2 = np.linspace(-r2.max(), r2.max(), 321)
     img = _ring_image(res, "t", zz2, xx2, geo)
-    im = ax.pcolormesh(xx2, zz2, img, cmap="inferno", shading="auto")
-    _iso(ax, xx2, zz2, img, list(range(1000, 2300, 50)), "%d")
-    ax.fill(cx, cz, facecolor=(1, 1, 1, 0.15), edgecolor="#7FD3FF", lw=1.8, hatch="//")
-    ax.plot(lx, lz, color="#7FD3FF", lw=1.3, ls="--")
+    im = ax.pcolormesh(xx2, zz2, img, cmap="inferno", shading="auto", rasterized=True)
+    _iso(ax, xx2, zz2, img, list(range(1000, 2300, 100)), "%d", label_every=2)
+    ax.fill(cx, cz, facecolor=(0.6, 1.0, 0.24, 0.12), edgecolor=CZ_COL, lw=2.0)
+    ax.plot(lx, lz, color=CZ_COL, lw=1.2, ls="--")
     ax.plot(r2, zz2, color=TH["outline"], lw=1.2); ax.plot(-r2, zz2, color=TH["outline"], lw=1.2)
-    ax.set_ylim(H, z0); ax.set_aspect("equal"); ax.grid(False); ax.set_xlabel("radius (m)")
-    ax.set_title("cohesive zone (zoom)\nsolid t, isotherms every 50 K", fontsize=9.5)
-    fig.colorbar(im, ax=ax, shrink=0.7, pad=0.02)
-    rm = res["r_mid"]; rings = res["rings"]
-    sm = [m.summary(rr) for rr in rings]
-    def small(pos, y, ylab, title, color, kind="line"):
+    ax.set_ylim(H, z0); ax.set_aspect("auto"); ax.grid(False); ax.set_xlabel("radius (m)")
+    ax.set_title("cohesive zone, zoom (solid t, stretched)", fontsize=10)
+    cb = fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02); cb.ax.tick_params(labelsize=7.5)
+    # profiles along the radius
+    rm = res["r_mid"]; rings = res["rings"]; sm = [m.summary(rr) for rr in rings]
+    def small(pos, y, ylab, title, color):
         a = fig.add_subplot(pos)
-        if kind == "bar":
-            a.bar(np.arange(1, len(y) + 1), y, color=color, width=0.6); a.set_xlabel("ring (1 = centre)")
-            a.set_xticks(np.arange(1, len(y) + 1, 1 if len(y) <= 10 else 2))
-        else:
-            a.plot(rm, y, "o-", color=color, ms=3.5); a.set_xlabel("r / R (centre → wall)"); a.set_xlim(0, 1)
-        a.set_ylabel(ylab); a.set_title(title, fontsize=9.5)
+        a.plot(rm, y, "o-", color=color, ms=4, lw=1.6); a.set_xlim(0, 1)
+        a.set_xlabel("r / R  (0 = centre, 1 = wall)"); a.set_ylabel(ylab); a.set_title(title, fontsize=10)
         return a
     small(gs[1, 0], [x["top gas temperature T0 (K)"] for x in sm], "K", "top gas temperature", COL["T"])
     small(gs[1, 1], [100 * x["CO utilisation y0/(x0+y0)"] for x in sm], "%", "CO utilisation at the top", COL["y"])
-    small(gs[1, 2], 100 * np.asarray(res["gas_share"]), "% of blast", "gas share per ring", COL["F"], "bar")
+    a = small(gs[1, 2], [float(rr["fs"][-1]) for rr in rings], "–", "ore reduction at the tuyeres", COL["fs"])
+    a.set_ylim(min(0.5, a.get_ylim()[0]), 1.02)
     a = fig.add_subplot(gs[1, 3])
-    a.fill_between(rm, soft, m2, color=COL["fs"], alpha=0.25, lw=0, label="cohesive zone")
-    a.plot(rm, soft, "o-", color=COL["fs"], ms=3.5, label=f"softening ({ts:.0f} K)")
-    a.plot(rm, m1, "s--", color=COL["T"], ms=3.5, label="melting starts")
-    a.plot(rm, m2, "^-", color=TH["muted"], ms=3.5, label="melting ends")
-    a.set_ylim(H + 0.3, max(0, soft.min() - 2)); a.set_xlim(0, 1); a.set_xlabel("r / R (centre → wall)"); a.set_ylabel("depth z (m)")
-    a.set_title("cohesive zone boundaries", fontsize=9.5); a.legend(fontsize=7, loc="upper right", framealpha=0.9)
-    prof = {"uniform": "uniform burden", "centre coke": "more coke in the centre", "wall coke": "more coke at the wall"}
+    a.fill_between(rm, soft, m2, color=CZ_COL, alpha=0.25, lw=0)
+    a.plot(rm, soft, "o-", color="#3C8D0D", ms=4, label=f"softening ({ts:.0f} K)")
+    a.plot(rm, m1, "s--", color=COL["T"], ms=4, label="melting starts")
+    a.plot(rm, m2, "^-", color=TH["muted"], ms=4, label="melting ends")
+    a.set_ylim(H + 0.3, max(0, soft.min() - 2)); a.set_xlim(0, 1); a.set_xlabel("r / R  (0 = centre, 1 = wall)")
+    a.set_ylabel("depth (m)"); a.set_title("cohesive zone boundaries", fontsize=10); a.legend(fontsize=7.5, loc="upper right", framealpha=0.9)
+    a.set_ylim(H + 0.3, max(0, soft.min() - 2.5))
+    prof = {"uniform": "uniform burden", "centre coke": "more coke in the centre", "wall coke": "more coke at the wall",
+            "charging": "burden from the charging program"}
     nz = len(rings[0]["Z"])
     fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D ring model, {len(rings)} rings × {nz} height points, "
-                 f"{prof.get(res['profile'], res['profile'])}", fontweight="bold", fontsize=11, y=0.995)
-    fig.text(0.5, 0.955, f"white lines = isotherms (every 100 K; every 50 K in the zoom) · black lines = equal ore reduction · "
-             f"blue hatched = cohesive zone (softening at {ts:.0f} K → end of melting) · blue dashed = melting starts",
-             ha="center", fontsize=8.5, color=TH["muted"])
+                 f"{prof.get(res['profile'], res['profile'])}", fontweight="bold", fontsize=11.5, y=0.99)
+    handles = [Line2D([], [], color=ISO_COL, lw=1.2, label="isotherms (every 200 K; zoom every 100 K)"),
+               Line2D([], [], color=FS_COL, lw=1.2, label="equal ore reduction f_s",
+                      path_effects=[__import__("matplotlib.patheffects", fromlist=["x"]).withStroke(linewidth=2.4, foreground="black")]),
+               Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)"),
+               Line2D([], [], color=CZ_COL, lw=1.2, ls="--", label="melting starts")]
+    fig.legend(handles=handles, loc="upper center", ncol=4, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
 
 
 # ----------------------------------------------------------------------------- P&ID-style furnace and streams
