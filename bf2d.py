@@ -94,6 +94,116 @@ def ring_parameters(P, k, n, ore_f, gas_share):
     return Q
 
 
+def _ring_perm(r, Q, P):
+    """Gas permeability of a ring at every height, as a function of the molar flux n (Nm3/(m2 hr)): returns
+    a0(n) -> (a0z, a0r), a0 = n / (dp/dz) from the Ergun equation (the linearisation of Yagi et al. 1982, Eq. 3).
+    Lumpy zone: the mixed bed of the 1-D model (same both ways). Cohesive band (the melting stage of the ring): ore and coke
+    layers as in Yagi's Table 2 - softened ore layers with voidage cz_voidage (0.10), open coke layers; upward the layers
+    are in series, sideways in parallel (gas finds the coke 'windows'). Below the melting zone and at the tuyere level
+    (raceway): coke only."""
+    Z = np.asarray(r["Z"]); A = np.array([m.area(z, Q["geo"]) for z in Z])
+    rN = np.asarray(r["rho_N"]); mu = np.array([m.gas_viscosity(T) for T in r["T"]])
+    rho = np.array([m.gas_density_actual(rn, T, pk / m.P_ATM) for rn, T, pk in zip(r["rho_N"], r["T"], r["P"])])
+    layers = P.get("cz_layers", True)
+    if layers:
+        vol = Q["bed_volumes"]; tot = sum(vol.values())
+        fo = sum(vol.get(k, 0.0) for k in ORE_VOLS) / tot; fc = vol["coke"] / tot; fo, fc = fo / (fo + fc), fc / (fo + fc)
+        z1, z2 = float(r["z_melt"]), float(r["z_melt_end"])
+        h = float(Z[1] - Z[0]); lo, hi = Z - h / 2, Z + h / 2
+        part = lambda a, b: np.clip((np.minimum(hi, b) - np.maximum(lo, a)) / h, 0.0, 1.0)   # share of each cell in [a, b]
+        zr = Z[-1] - float(P.get("raceway_zone", 0.3))               # just above the tuyeres: raceway, coke only
+        fcz = part(z1, min(z2, zr)); fdr = np.clip(part(z2, 1e9) + part(zr, 1e9), 0.0, 1.0 - fcz)   # smooth band edges
+    def one(n_, eps, dp):
+        G = rN * np.maximum(n_, 1e-6); Re = dp * G / mu; Jk = 1.75 + 150.0 * (1 - eps) / Re
+        return n_ / np.maximum(Jk * (1 - eps) * G ** 2 / (m.GC * eps ** 3 * dp * rho), 1e-12)
+    def a0(n_):
+        mix = one(n_, Q["eps"], Q["dp"]); az, ar = mix.copy(), mix.copy()
+        if layers:
+            coke = one(n_, Q["eps"], Q["dc"]); ore = one(n_, float(P.get("cz_voidage", 0.10)), Q["dp_ore"])
+            czz = 1.0 / (fo / ore + fc / coke); czr = fo * ore + fc * coke       # layered band: series up, parallel sideways
+            fm = 1.0 - fcz - fdr
+            az = 1.0 / (fcz / czz + fdr / coke + fm / mix)                        # parts of a cell stacked: resistances add
+            ar = fcz * czr + fdr * coke + fm * mix                                # side by side: conductances add
+        return az, ar
+    return a0, A
+
+
+def yagi_flow(P, Qs, rings, prev=None, relax=0.5):
+    """v8: 2-D gas flow of Yagi, Takeda & Omori (1982): Ergun's equation in r and z (linearised, Eq. 3) with continuity
+    (Eqs. 4-5), solved by finite volumes on the ring x height grid (Yagi used finite elements). Gas made by the reactions
+    (R2, R3, R4, R6, R8) is the source; the top is at P0; all gas enters at the tuyere level, where the pressure is the
+    same in every ring. Returns the gas share entering each ring, and for every ring the pressure profile, the gas carrier
+    along the height and the gas entering from the neighbour rings (used by the ring model as 'cross-flow')."""
+    from scipy.sparse import lil_matrix
+    from scipy.sparse.linalg import spsolve
+    n = len(rings); Z = np.asarray(rings[0]["Z"]); N = len(Z); h = float(Z[1] - Z[0])
+    perm = []; A = np.zeros((n, N)); S = np.zeros((n, N)); nflux = np.zeros((n, N))
+    for k, (r, Q) in enumerate(zip(rings, Qs)):
+        f, A[k] = _ring_perm(r, Q, P); perm.append(f)
+        S[k] = 22.4 * A[k] * (r["R2"] + r["R3"] + r["R4"] + r["R6"] + 2 * r["R8"])    # gas made, Nm3/hr per m height
+        nflux[k] = np.maximum(np.asarray(r["F"]), 1e-6) / A[k]
+    Rz = np.array([m.diameter(z, P["geo"]) / 2 for z in Z])
+    rm = np.sqrt((np.arange(n) + 0.5) / n); rb = np.sqrt((np.arange(n - 1) + 1.0) / n)
+    Ftot = float(sum(r["F"][-1] for r in rings)); P0 = float(P["P0"])
+    nu = n * (N - 2) + 1; ib = nu - 1
+    idx = lambda k, j: k * (N - 2) + (j - 1)
+    for inner in range(int(P.get("yagi_inner", 30))):           # Yagi's iteration: a0 from the last flow, solve again
+        a0 = np.zeros((n, N)); ar = np.zeros((n, N))
+        for k in range(n):
+            a0[k], ar[k] = perm[k](nflux[k])
+        Cax = 0.5 * (A[:, :-1] + A[:, 1:]) * 0.5 * (a0[:, :-1] + a0[:, 1:]) / h         # face j+1/2
+        hm = 2 * ar[:-1] * ar[1:] / (ar[:-1] + ar[1:])
+        Crad = (2 * np.pi * rb[:, None] * Rz[None, :] * h) * hm / ((rm[1:] - rm[:-1])[:, None] * Rz[None, :])   # k <-> k+1
+        M = lil_matrix((nu, nu)); b = np.zeros(nu)
+        for k in range(n):
+            for j in range(1, N - 1):
+                i = idx(k, j); M[i, i] += Cax[k, j - 1] + Cax[k, j]; b[i] += S[k, j] * h
+                if j - 1 == 0: b[i] += Cax[k, j - 1] * P0
+                else: M[i, idx(k, j - 1)] -= Cax[k, j - 1]
+                if j + 1 == N - 1: M[i, ib] -= Cax[k, j]
+                else: M[i, idx(k, j + 1)] -= Cax[k, j]
+                for kk, c in ((k - 1, Crad[k - 1, j] if k > 0 else 0.0), (k + 1, Crad[k, j] if k < n - 1 else 0.0)):
+                    if c > 0.0:
+                        M[i, i] += c; M[i, idx(kk, j)] -= c
+            M[ib, ib] += Cax[k, N - 2]; M[ib, idx(k, N - 2)] -= Cax[k, N - 2]; b[ib] += S[k, N - 1] * h / 2
+        b[ib] += Ftot
+        sol = spsolve(M.tocsr(), b)
+        Pf = np.empty((n, N)); Pf[:, 0] = P0; Pf[:, -1] = sol[ib]
+        for k in range(n):
+            Pf[k, 1:N - 1] = sol[k * (N - 2):(k + 1) * (N - 2)]
+        Fface = Cax * (Pf[:, 1:] - Pf[:, :-1])                                      # up-flow through face j+1/2
+        Fin = Fface[:, -1] - S[:, -1] * h / 2                                         # gas entering at the tuyere level
+        Fn = np.empty((n, N)); Fn[:, 0] = Fface[:, 0]; Fn[:, -1] = Fin; Fn[:, 1:-1] = 0.5 * (Fface[:, :-1] + Fface[:, 1:])
+        Fn = np.maximum(Fn, 0.02 * Fn.mean())
+        new_n = Fn / A; ch = float(np.max(np.abs(new_n - nflux) / nflux))
+        nflux = 0.5 * nflux + 0.5 * new_n
+        if ch < 1e-3:
+            break
+    Frad = Crad * (Pf[:-1] - Pf[1:])                                                  # k -> k+1 at every height
+    out = []
+    for k, r in enumerate(rings):
+        inn = np.zeros(N); sx = {q: np.zeros(N) for q in ("T", "x", "y", "w")}
+        for kk, fl in ((k - 1, Frad[k - 1] if k > 0 else None), (k + 1, -Frad[k] if k < n - 1 else None)):
+            if fl is None: continue
+            f = np.maximum(fl, 0.0); inn += f
+            for q in sx: sx[q] += f * np.asarray(rings[kk][q])
+        d = {q: np.where(inn > 0, sx[q] / np.maximum(inn, 1e-12), np.asarray(r[q])) for q in sx}
+        car = Fn[k] * (1 - np.asarray(r["x"]) - np.asarray(r["y"])); c = np.clip(car / car[-1], 0.25, 4.0)
+        Lin = np.minimum(inn / h, 2.0 * Fn[k] / h)                       # safety: at most 2 x the ring flow per cell
+        xf = dict(Z=Z.copy(), c=c, Lin=Lin, Td=d["T"], xd=d["x"], yd=d["y"], wd=d["w"])
+        if prev is not None:                                                         # under-relax the coupling
+            for q in ("c", "Lin", "Td", "xd", "yd", "wd"):
+                xf[q] = relax * xf[q] + (1 - relax) * prev["xf"][k][q]
+        out.append(xf)
+    Pfix = Pf if prev is None else relax * Pf + (1 - relax) * prev["P"]
+    g = np.maximum(Fin, 0.02 * Ftot / n) / np.maximum(Fin, 0.02 * Ftot / n).sum()   # every ring keeps some tuyere gas
+    if prev is not None:
+        g = relax * g + (1 - relax) * prev["g"]; g = g / g.sum()
+    err = float(np.max(np.mean(np.abs(Fn - prev["F"]), axis=1) / Fn.mean(axis=1))) if prev is not None else 1.0
+    lateral = float(np.abs(Frad).sum(axis=0).max() / Ftot) if n > 1 else 0.0
+    return dict(g=g, xf=out, P=Pfix, F=Fn, Frad=Frad, err=err, lateral=lateral, dp=float(Pf[0, -1] - P0))
+
+
 def _solve_ring(args):
     """Solve one ring in a separate process (no callback: progress is reported per finished ring)."""
     Q, init, solver = args
@@ -178,12 +288,21 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
         except Exception:
             pool = None
     final = False; rings = prev
+    yagi = P.get("gas_flow", "split") == "yagi"; yf = None
+    if yagi and same and init.get("yagi_state") is not None:          # continue a Yagi run where it stopped
+        yf = init["yagi_state"]
+    if yagi:
+        max_split = max(max_split, int(P.get("yagi_iter", 12)))
     try:
         for step in range(max_split):
             if stop[0]:
                 break
             opts = dict(solver) if final else dict(loose)
             Qs = [ring_parameters(P, k, n, ore_f, g) for k in range(n)]
+            if yf is not None:                                           # v8: cross-flow and the 2-D pressure field
+                for k in range(n):
+                    xf = {q: v.copy() for q, v in yf["xf"][k].items()}; xf["Fb0"] = Qs[k]["Fb"]
+                    Qs[k]["_xf"] = xf; Qs[k]["_P_fixed"] = yf["P"][k].copy()
             report(dict(split_start=step, n=n, workers=workers if pool else 1, final=final))
             if pool is not None:
                 o = {k: v for k, v in opts.items() if k != "callback"}
@@ -210,11 +329,21 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
                     break
             dp = np.array([r["P"][-1] - r["P"][0] for r in rings])
             dp_mean = float(np.sum(g * dp))
-            err = float(np.max(np.abs(dp / dp_mean - 1)))
-            hist.append(dict(step=step + 1, gas_share=g.copy(), dp=dp.copy(), err=err, final=final))
-            if verbose:
-                print(f"  gas split {step + 1}{' (final, full tolerance)' if final else ''}: shares {np.round(g, 3)}, "
-                      f"pressure drop {np.round(dp)} kgf/m2, max diff {100 * err:.1f} %")
+            if yagi:                                                     # v8: solve the 2-D pressure field again
+                dp_old = yf["dp"] if yf is not None else None
+                yf = yagi_flow(P, Qs, rings, prev=yf, relax=float(P.get("yagi_relax", 0.3)))
+                ddp = abs(yf["dp"] - dp_old) / yf["dp"] if dp_old else 1.0
+                err = max(yf["err"], ddp) if step >= 5 else 1.0          # flow AND pressure drop steady, >= 6 rounds
+                hist.append(dict(step=step + 1, gas_share=g.copy(), dp=dp.copy(), err=err, final=final, lateral=yf["lateral"]))
+                if verbose:
+                    print(f"  2-D gas flow {step + 1}{' (final)' if final else ''}: entering shares {np.round(yf['g'], 3)}, "
+                          f"pressure drop {yf['dp']:.0f} kgf/m2, flow change {100 * err:.1f} %, sideways {100 * yf['lateral']:.1f} %")
+            else:
+                err = float(np.max(np.abs(dp / dp_mean - 1)))
+                hist.append(dict(step=step + 1, gas_share=g.copy(), dp=dp.copy(), err=err, final=final))
+                if verbose:
+                    print(f"  gas split {step + 1}{' (final, full tolerance)' if final else ''}: shares {np.round(g, 3)}, "
+                          f"pressure drop {np.round(dp)} kgf/m2, max diff {100 * err:.1f} %")
             report(dict(split=hist[-1]))
             prev = rings
             # hearth: hot metal from all rings -> pig composition for the overall balance of every ring
@@ -227,6 +356,8 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
             if err < tol_dp or step >= max_split - 2:
                 final = True                                         # one more split with the full stop tolerance
                 continue
+            if yagi:
+                g = yf["g"].copy(); continue
             # Ergun: dP ~ G^1.8 -> new share ~ share * (dp_mean/dp)^(1/1.8), slightly damped
             g = g * (dp_mean / dp) ** (0.8 / 1.8); g = g / g.sum()
     finally:
@@ -238,7 +369,10 @@ def solve_2d(P, n=None, profile=None, strength=None, max_split=6, tol_dp=0.03, v
     res = composite(P, rings, a)
     R = np.sqrt(np.cumsum(a))                                         # outer radius of each ring / wall radius
     r_mid = np.sqrt(np.cumsum(a) - a / 2)
-    res.update(dim="2D", rings=rings, area_share=a, gas_share=g, ore_factor=ore_f, charging=prof, r_out=R, r_mid=r_mid,
+    if yagi and yf is not None:
+        res["yagi"] = dict(F=yf["F"], Frad=yf["Frad"], P=yf["P"], lateral=yf["lateral"], dp=yf["dp"])
+        res["yagi_state"] = dict(yf, xf=[{q: v for q, v in x.items() if q != "_fn"} for x in yf["xf"]])
+    res.update(dim="2D", gas_flow="yagi" if yagi else "split", rings=rings, area_share=a, gas_share=g, ore_factor=ore_f, charging=prof, r_out=R, r_mid=r_mid,
                split_history=hist, profile=profile, strength=strength, stopped=stop[0], workers=workers if pool else 1,
                split_converged=bool(hist and hist[-1]["err"] < 2 * tol_dp), seconds_total=time.time() - tic, mode="analyse")
     if h is not None:
@@ -302,6 +436,9 @@ def kpis(res):
             ("Melting starts centre → wall", " / ".join(f"{r['melting starts at z (m)']:.1f}" for r in rt) + " m"),
             ("Gas share centre → wall", " / ".join(f"{100 * r['gas share']:.0f}" for r in rt) + " %"),
             ("Pressure drop", f"{np.mean([r['pressure drop (kgf/m2)'] for r in rt]):.0f} kgf/m²"),
+            ("2-D gas flow", (f"Yagi (1982): pressure solved in 2-D, gas crossing between rings up to "
+                              f"{100 * res['yagi']['lateral']:.0f} % of the blast" if res.get("yagi") else
+                              "same pressure drop in every ring, gas straight up (v7)")),
             ("Top dust (calculated)", f"{res['P_used']['W_dust'] / 1e3:.2f} t/hr")]
     h = res.get("hearth")
     if h:

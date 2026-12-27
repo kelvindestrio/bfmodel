@@ -3,6 +3,21 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 8.0 (2026-12-28) — 2-D gas flow of Yagi (1982)
+- **New 2-D gas flow option** (Expert view → Burden → Gas flow, or Quick setup when 2-D is chosen):
+  "2-D gas flow, also sideways (Yagi 1982)". The pressure is solved over the whole furnace with Ergun's equation in
+  r and z, linearised and repeated until the flow stops changing, together with continuity — the method of Yagi,
+  Takeda & Omori, Trans. ISIJ 22 (1982) 884, Eqs. 1–5 — by finite volumes on the ring × height grid. Gas made by
+  the reactions (R2, R3, R4, R6, R8) is the source; the top is at P0; all gas enters at the tuyere level.
+- Gas can now cross from ring to ring. Each ring still uses the full Muchi/Yagi–Muchi chemistry and heat transfer;
+  the gas coming in from a neighbour ring mixes in (temperature and composition), and the ring's gas flow follows
+  the 2-D field. The ring model and the 2-D field are solved in turn (under-relaxed) until both settle.
+- **Cohesive layers** as in Yagi's Table 2: in the melting band the softened ore layers have voidage 0.10
+  (input), the coke layers stay open; going up the layers are in series, going sideways in parallel, so gas
+  leaves through the coke "windows". Below the melting zone and just above the tuyeres (0.3 m, raceway): coke only.
+- 2-D plot: white arrows show the gas flow for Yagi runs. Results show how much gas crosses between rings.
+- The v7 method (same pressure drop in every ring, gas straight up) stays the default and is unchanged.
+
 ## 7.0 (2026-12-27) — final version
 The final, simple version of the program. The model and its results are the same as 6.2 (B.F. A: 145.9 t/hr,
 hot metal 1722 K, 0.57 % Si).

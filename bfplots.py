@@ -481,6 +481,24 @@ def _iso(ax, xx, zz, img, levels, fmt, color=ISO_COL, label_every=1, lw=0.9):
         ax.clabel(cs, levels=lev[::label_every], fmt=fmt, fontsize=7, inline=True, inline_spacing=3)
 
 
+def _gas_arrows(ax, res, geo):
+    """v8 (Yagi gas flow): gas flow direction in each ring at some heights (white arrows, length ~ flux)."""
+    y = res["yagi"]; F, Fr = np.asarray(y["F"]), np.asarray(y["Frad"]); n, N = F.shape
+    Z = np.asarray(res["rings"][0]["Z"]); h = float(Z[1] - Z[0]); rb = np.sqrt((np.arange(n - 1) + 1.0) / n)
+    js = np.arange(6, N - 3, max(1, N // 14))
+    X, Y, U, V = [], [], [], []
+    for j in js:
+        R = m.diameter(Z[j], geo) / 2; A = np.pi * R ** 2 / n
+        q = Fr[:, j] / (2 * np.pi * rb * R * h)                         # sideways flux density at the ring borders
+        for k in range(n):
+            vr = 0.5 * ((q[k - 1] if k > 0 else 0.0) + (q[k] if k < n - 1 else 0.0)); vz = F[k, j] / A
+            for sgn in (1, -1):
+                X.append(sgn * res["r_mid"][k] * R); Y.append(Z[j]); U.append(sgn * vr); V.append(-vz)
+    U, V = np.array(U), np.array(V); s = np.hypot(U, V).max() or 1.0
+    ax.quiver(X, Y, U / s, V / s, color="white", alpha=0.85, angles="xy", scale_units="xy", scale=0.55, width=0.006,
+              headwidth=3.5, zorder=4)
+
+
 def plot_2d(fig, res):
     """2-D result: three r-z maps (gas T, solid t, ore reduction) on top; below a zoom of the cohesive zone and
     three profiles along the radius. Isotherms cyan, cohesive zone green, few labels."""
@@ -508,6 +526,8 @@ def plot_2d(fig, res):
         if i == 0: ax.set_ylabel("depth below stock line (m)")
         else: ax.tick_params(labelleft=False)
         cb = fig.colorbar(im, ax=ax, shrink=0.75, pad=0.02); cb.ax.tick_params(labelsize=7.5)
+        if i == 0 and res.get("yagi"):
+            _gas_arrows(ax, res, geo)
     # zoom on the cohesive zone (top right, full height of the first row)
     ax = fig.add_subplot(gs[0, 3])
     z0 = max(0.0, min(soft.min(), m1.min()) - 2.5)
@@ -544,13 +564,16 @@ def plot_2d(fig, res):
             "charging": "burden from the charging program"}
     nz = len(rings[0]["Z"])
     fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D ring model, {len(rings)} rings × {nz} height points, "
-                 f"{prof.get(res['profile'], res['profile'])}", fontweight="bold", fontsize=11.5, y=0.99)
+                 f"{prof.get(res['profile'], res['profile'])}" + (", 2-D gas flow (Yagi 1982)" if res.get("yagi") else ""), fontweight="bold", fontsize=11.5, y=0.99)
     handles = [Line2D([], [], color=ISO_COL, lw=1.2, label="isotherms (every 200 K; zoom every 100 K)"),
                Line2D([], [], color=FS_COL, lw=1.2, label="equal ore reduction f_s",
                       path_effects=[__import__("matplotlib.patheffects", fromlist=["x"]).withStroke(linewidth=2.4, foreground="black")]),
                Line2D([], [], color=CZ_COL, lw=2, label=f"cohesive zone ({ts:.0f} K → end of melting)"),
                Line2D([], [], color=CZ_COL, lw=1.2, ls="--", label="melting starts")]
-    fig.legend(handles=handles, loc="upper center", ncol=4, fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
+    if res.get("yagi"):
+        handles.append(Line2D([], [], color="white", marker=r"$\uparrow$", lw=0, markersize=9, markeredgecolor="black",
+                              label="gas flow (2-D, Yagi)"))
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8.5, frameon=False, bbox_to_anchor=(0.5, 0.965))
 
 
 # ----------------------------------------------------------------------------- P&ID-style furnace and streams

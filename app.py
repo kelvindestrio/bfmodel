@@ -689,7 +689,9 @@ class QuickTab(QWidget):
         self.ring_box = QGroupBox("2-D rings"); rf = QFormLayout(self.ring_box)
         rf_field = bc.DIST_FIELDS["Burden distribution along the radius (2-D only)"][0]
         sp = spin_for(rf_field, self.changed); self.spins.append(sp); rf.addRow(QLabel(rf_field[1]), sp)
-        rh = QLabel("8 rings take about 4 min, 32 rings about 30 min."); rh.setObjectName("hint"); rf.addRow(rh)
+        self.gas = QComboBox(); self.gas.addItems(list(bc.GAS_FLOWS)); self.gas.currentIndexChanged.connect(self.gas_changed)
+        rf.addRow(QLabel("Gas flow"), self.gas)
+        rh = QLabel("8 rings take about 4 min (Yagi gas flow about 15-20 min)."); rh.setObjectName("hint"); rf.addRow(rh)
         ll.addWidget(self.ring_box); ll.addStretch(1)
         self.plot = PlotPanel(figsize=(3.4, 5.2), toolbar=False); self.ax = self.plot.fig.add_subplot(111)
         self.plot.setMinimumWidth(300)
@@ -705,6 +707,10 @@ class QuickTab(QWidget):
     def pick(self, f):
         self.main.load_preset(f)
 
+    def gas_changed(self, i):
+        if self.main.loading: return
+        self.main.case["inputs"]["gas_flow"] = list(bc.GAS_FLOWS.values())[i]; self.main.inputs_changed()
+
     def changed(self, key, value):
         if self.main.loading: return
         bc.set_value(self.main.case["inputs"], key, value); self.main.inputs_changed()
@@ -716,6 +722,8 @@ class QuickTab(QWidget):
             if sp.field[0] in ("W_ore", "W_coke"): sp.setEnabled(not est)
         self.est_note.setVisible(est)
         self.ring_box.setVisible(self.main.case.get("dim", "1D") == "2D")
+        self.gas.blockSignals(True); self.gas.setCurrentIndex(list(bc.GAS_FLOWS.values()).index(inp.get("gas_flow", "split")))
+        self.gas.blockSignals(False)
         pre = self.main.case.get("preset", "A")
         for f, b in self.fbtn.items(): b.setChecked(f == pre)
         try:
@@ -785,6 +793,11 @@ class BurdenTab(QWidget):
         box2, form2 = field_box(title, fields, self.changed, self.spins)
         self.prof = QComboBox(); self.prof.addItems(list(bc.OC_PROFILES)); self.prof.currentIndexChanged.connect(self.prof_changed)
         form2.insertRow(0, QLabel("Ore/coke ratio"), self.prof)
+        self.gas = QComboBox(); self.gas.addItems(list(bc.GAS_FLOWS)); self.gas.currentIndexChanged.connect(self.gas_changed)
+        self.gas.setToolTip("v7: every ring gets the share of blast that gives the same pressure drop; gas goes straight up.\n"
+                            "v8 (Yagi 1982): the pressure is solved in 2-D with Ergun's equation, so gas can also flow from\n"
+                            "ring to ring (through the coke 'windows' of the cohesive zone). Takes 2-3 times longer.")
+        form2.insertRow(1, QLabel("Gas flow"), self.gas)
         sl.addWidget(box2); sl.addStretch(1)
         side.setMinimumWidth(340); side.setMaximumWidth(420)
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(self.raw, 1); lay.addWidget(scroll(side))
@@ -797,6 +810,11 @@ class BurdenTab(QWidget):
         if self.main.loading: return
         self.main.case["inputs"]["oc_profile"] = list(bc.OC_PROFILES.values())[i]; self.main.inputs_changed()
 
+    def gas_changed(self, i):
+        if self.main.loading: return
+        self.main.case["inputs"]["gas_flow"] = list(bc.GAS_FLOWS.values())[i]; self.main.inputs_changed()
+        self.main.setup.quick.refresh()
+
     def refresh(self):
         self.raw.refresh()
         for sp in self.spins:
@@ -804,6 +822,9 @@ class BurdenTab(QWidget):
         self.prof.blockSignals(True)
         self.prof.setCurrentIndex(list(bc.OC_PROFILES.values()).index(self.main.case["inputs"].get("oc_profile", "uniform")))
         self.prof.blockSignals(False)
+        self.gas.blockSignals(True)
+        self.gas.setCurrentIndex(list(bc.GAS_FLOWS.values()).index(self.main.case["inputs"].get("gas_flow", "split")))
+        self.gas.blockSignals(False)
 
 
 CHARGE_FIELDS = [
@@ -1782,7 +1803,8 @@ class MainWindow(QMainWindow):
         self.run_case = copy.deepcopy(self.case)
         self.progress.start(self.case["name"], P, solver, init is not None, mode); self.go(1)
         if dim == "2D":
-            self.progress.write(f"2-D ring model: {int(P.get('n_rings', 4))} rings, ore/coke profile '{P.get('oc_profile', 'uniform')}'")
+            self.progress.write(f"2-D ring model: {int(P.get('n_rings', 4))} rings, ore/coke profile '{P.get('oc_profile', 'uniform')}', "
+                                f"gas flow '{P.get('gas_flow', 'split')}'")
         self.thread = QThread(self); self.worker = SolverWorker(P, init, solver, mode, dim); self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.progress.update)
@@ -1908,6 +1930,14 @@ def selftest():
                 raise RuntimeError(f"worker {dim} failed: {got[0] if got else 'no result'}")
             w.run_case = copy.deepcopy(w.case); w.run_finished(got[0]); app.processEvents()
             out.append(f"worker {dim}: ok")
+        # v8: 2-D gas flow of Yagi (1982), short run with 2 rings and 2 rounds; result tabs and plots
+        P8 = bc.params_from_case(dict(w.case, inputs=dict(w.case["inputs"], gas_flow="yagi", yagi_iter=2, n_rings=2)))
+        r8 = bf2d.solve_2d(P8, n=2, max_iter=30, verbose=False, workers=1)
+        w.run_case = copy.deepcopy(w.case); w.run_finished(r8); app.processEvents()
+        for i in range(w.result.tabs.count()):
+            w.result.tabs.setCurrentIndex(i); app.processEvents()
+        out.append(f"2-D Yagi gas flow (2 rings): sideways {100 * r8['yagi']['lateral']:.1f} %, top gas {r8['T'][0]:.0f} K")
+        w.setup.burden.gas.setCurrentIndex(1); w.setup.burden.gas.setCurrentIndex(0); app.processEvents()
         # v7: the simple view (quick setup, fewer tabs and plots), 1-D and 2-D results
         w.expert_box.setChecked(False); app.processEvents()
         w.setup.quick.refresh(); w.mode_box.setCurrentIndex(1); w.mode_box.setCurrentIndex(0); app.processEvents()

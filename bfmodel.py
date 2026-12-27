@@ -206,7 +206,14 @@ def _base_parameters(furnace="A"):
              T_hm_target=1723.0,      # K Rist + Estimate: hot metal temperature that the charge must give
              wall_layer=1.0,          # m 2-D: the wall heat loss is spread over the rings within this distance of the wall
              t_soften=1373.0,         # K solid temperature where the burden starts to soften (top of the cohesive zone, plots only)
-             oc_strength=0.2)         # 2-D: how strong the profile is (0 = uniform, 0.5 = ore share 50 % lower/higher)
+             oc_strength=0.2,         # 2-D: how strong the profile is (0 = uniform, 0.5 = ore share 50 % lower/higher)
+             gas_flow="split",        # 2-D gas: "split" (v4-v7: blast shared for the same pressure drop, gas straight up in
+                                      # every ring) or "yagi" (v8: 2-D Ergun pressure field, gas also flows sideways,
+                                      # Yagi, Takeda & Omori, Trans. ISIJ 22 (1982) 884)
+             cz_layers=True,          # v8 yagi: layered cohesive band (ore layers nearly closed, coke 'windows' open)
+             cz_voidage=0.10,         # -  v8 yagi: voidage of the softened ore layers [Yagi 1982, Table 2]
+             raceway_zone=0.3,        # m  v8 yagi: height above the tuyeres kept as open coke (raceway)
+             yagi_iter=14)            # v8 yagi: most rounds of ring model <-> 2-D gas flow
     # ---- 6. model switches (default = pure 1967) ----
     P.update(k2_A=2.99e13, k2_E=80000.0,        # solution-loss k2, Eq. 25  (Paper 4: 1e12, 59000)
              pressure_in_rates=False,           # 1967: 273 x / 22.4 t ; Paper 4: x P' 273 / 22.4 t
@@ -730,6 +737,7 @@ def compute_rates(z, s, melted, ctx, P):
 def pressure_slope(z, s, ctx, P):
     """dp/dz only (Ergun, Eq. 74): what the pressure sweep needs, without the rates (v5, faster)."""
     T, t, fs, fl, x, y, rhob, Pk, ws, fc, fsi = s
+    _xflow(z, ctx, P)
     F, w, v = gas_algebraic(T, x, y, ctx, P, ws)
     rho_N = gas_density_normal(x, y, w, v); G = rho_N * F / area(z, P["geo"])
     mu, rho = gas_viscosity(T), gas_density_actual(rho_N, T, Pk / P_ATM)
@@ -738,10 +746,27 @@ def pressure_slope(z, s, ctx, P):
     return Jk * (1 - P["eps"]) * G ** 2 / (GC * P["eps"] ** 3 * P["dp"] * rho)
 
 
+def _xflow(z, ctx, P):
+    """v8 (2-D Yagi gas flow): set the gas carrier of this ring at height z and return the lateral inflow terms.
+    P["_xf"] holds arrays on the grid Z: c (carrier relative to the tuyere level, from the 2-D pressure field), Lin (gas
+    entering from the neighbour rings, Nm3/hr per m) and the donor gas Td, xd, yd, wd. Returns None without cross-flow."""
+    xf = P.get("_xf")
+    if xf is None:
+        return None
+    fn = xf.get("_fn")
+    if fn is None:
+        fn = xf["_fn"] = {k: _f(xf["Z"], xf[k]) for k in ("c", "Lin", "Td", "xd", "yd", "wd")}
+    c = fn["c"](z)
+    P["Fb"] = xf["Fb0"] * c
+    ctx["phi_H"] = ctx.get("_phiH0", ctx["phi_H"]) * c
+    return fn
+
+
 def balance_equations(z, s, melted, ctx, P, extra=False, gas_only=False):
     """Step 3 of a slice: the eleven slopes d(state)/dz.   [1967 Eqs. 66-74; 1970b Eqs. 17-26 add R7, R8, f_c, w]
     gas_only: the gas sweep needs only dT, dx, dy, dw, so the solid specific heat is not evaluated (v5, faster)."""
     T, t, fs, fl, x, y, rhob, Pk, ws, fc, fsi = s
+    xfn = _xflow(z, ctx, P)
     r, a = compute_rates(z, s, melted, ctx, P)
     A, F, w = a["A"], a["F"], a["w"]
     C, dCdT = gas_specific_heat(T, x, y, w, a["v"])
@@ -771,6 +796,11 @@ def balance_equations(z, s, melted, ctx, P, extra=False, gas_only=False):
     dx = 22.4 * A * ((zeta + xi * x) * Ri + (x - 2) * R2 + x * R4 + (x - 1) * R6 + R7 + (2 * x - 2) * R8) / F   # Eq. 70 (22)
     dy = 22.4 * A * ((xi * y - tau) * Ri + (y + 1) * R2 + (y - 1) * R4 + y * R6 - R7 + 2 * y * R8) / F        # Eq. 71 (23)
     dw = 22.4 * A * (w * xi * Ri + w * R2 + w * R4 + R5 + (w - 1) * R6 - R7 + 2 * w * R8) / F                 # Eq. 72 (24)
+    if xfn is not None:                         # v8: gas coming in from the neighbour rings mixes in (z points down)
+        L = xfn["Lin"](z)
+        if L > 0.0:
+            dT -= L * (xfn["Td"](z) - T) / F; dx -= L * (xfn["xd"](z) - x) / F
+            dy -= L * (xfn["yd"](z) - y) / F; dw -= L * (xfn["wd"](z) - w) / F
     drhob = -A * q5 / P["Fs"]                                                                      # Eq. 73 (25)
     Re = P["dp"] * a["G"] / a["mu"]
     Jk = 1.75 + 150.0 * (1 - P["eps"]) / Re                                                        # Ergun
@@ -867,6 +897,12 @@ def solve_furnace(P, init=None, n_grid=201, relax=1.0, drift_tol=0.3, window=30,
     Ws = slag_rate(P, mb["Wp"])                             # 4.2
     rw = raceway_conditions(P)                              # 4.3 (first guess t_c = 1800 K)
     ctx = dict(phi_H=rw["F1"] * rw["w1"], Ws=Ws, U=wall_heat_transfer_coefficient(P, 572.0, rw["Tm"]))   # 4.5
+    xf = P.get("_xf")
+    if xf is not None:                                      # v8: the carrier scales from its tuyere-level value
+        ctx["_phiH0"] = ctx["phi_H"]
+    def reset_carrier():
+        if xf is not None:
+            P["Fb"] = xf["Fb0"]; ctx["phi_H"] = ctx["_phiH0"]
     if init is None:
         t0 = top_solid_temperature(P, 572.0)
         prof = dict(T=np.linspace(572.0, rw["Tm"], n_grid), x=np.linspace(mb["x0"], rw["x1"], n_grid),
@@ -886,6 +922,7 @@ def solve_furnace(P, init=None, n_grid=201, relax=1.0, drift_tol=0.3, window=30,
         new, z1, z2, m_end = solids_sweep(P, Z, prof, ctx, t0)                         # 1. solids
         for k, row in zip(SOLID_KEYS, new):
             prof[k] = relax * (np.clip(row, 0, 1) if k in ("fs", "fl", "fc", "fsi") else row) + (1 - relax) * prof[k]
+        reset_carrier()
         rw = raceway_conditions(P, t_c=min(prof["t"][-1], 2300.0))                    # tuyere with current t_c
         bottom = (rw["Tm"], rw["x1"], 0.0, rw["w1"])[:len(gas_keys(P))]
         g = gas_sweep(P, Z, prof, ctx, z1, bottom)                                     # 2. gas
@@ -894,7 +931,10 @@ def solve_furnace(P, init=None, n_grid=201, relax=1.0, drift_tol=0.3, window=30,
             prof[k] = relax * (np.maximum(row, 0) if k in ("y", "w") else row) + (1 - relax) * prof[k]
         if not P.get("wgs_rate"):
             prof["w"] = update_w(P, Z, prof, ctx)
-        prof["P"] = pressure_sweep(P, Z, prof, ctx, z1)                                # 3. pressure
+        if P.get("_P_fixed") is not None:                                              # v8: pressure from the 2-D field
+            prof["P"] = np.interp(Z, np.linspace(0, H, len(P["_P_fixed"])), P["_P_fixed"])
+        else:
+            prof["P"] = pressure_sweep(P, Z, prof, ctx, z1)                            # 3. pressure
         hist.append(dict(sweep=it, change_T=change, T0=prof["T"][0], x0=prof["x"][0], y0=prof["y"][0], z_melt=z1))
         if verbose and it % 100 == 0:
             print(f"  sweep {it:3d}: change {change:7.2f} K | T0 = {prof['T'][0]:6.1f} K, x0 = {prof['x'][0]:.3f}, "
@@ -910,6 +950,7 @@ def solve_furnace(P, init=None, n_grid=201, relax=1.0, drift_tol=0.3, window=30,
     else:
         converged = False
     stopped = (not converged) and len(hist) < max_iter
+    reset_carrier()
     res = dict(Z=Z, **prof, mode="analyse", stopped=stopped, z_melt=z1, z_melt_end=z2, melted_fraction=m_end, ctx=ctx, mb=mb, rw=rw, Ws=Ws, P_used=P,
                history=pd.DataFrame(hist), converged=converged, seconds=time.time() - tic)
     if verbose:
@@ -926,6 +967,9 @@ def add_profiles(P, res):
             out[k].append(ex[k])
     res.update({k: np.array(v) for k, v in out.items()})
     res["u_gas"] = res["G"] / res["rho"] / 3600.0          # superficial gas velocity, m/s
+    xf = P.get("_xf")
+    if xf is not None:                                       # v8: back to the tuyere-level carrier; drop the closures
+        P["Fb"] = xf["Fb0"]; res["ctx"]["phi_H"] = res["ctx"].get("_phiH0", res["ctx"]["phi_H"]); xf.pop("_fn", None)
     return res
 
 def production(res):

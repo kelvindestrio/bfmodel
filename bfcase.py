@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import bfmodel as m
 
-APP_VERSION = "7.0"
+APP_VERSION = "8.0"
 
 # ----------------------------------------------------------------------------- field definitions
 # (key, label, unit shown, scale = shown / stored, decimals, min, max, step, tooltip)
@@ -109,8 +109,13 @@ DIST_FIELDS = {
          "belly), so it changes smoothly from ring to ring and does not depend on the number of rings."),
         ("t_soften", "Softening starts at (top of cohesive zone)", "K", 1, 0, 1073, 1673, 10,
          "Solid temperature where the ore starts to soften. The cohesive zone is drawn from here down to the end of melting."),
+        ("cz_voidage", "2-D gas flow: voidage of softened ore layers", "–", 1, 2, 0.02, 0.36, 0.01,
+         "Only for the 2-D gas flow (Yagi). In the melting band the ore layers are nearly closed (Yagi 1982, Table 2: 0.10), "
+         "so the gas goes up through them in series and sideways through the open coke layers."),
     ],
 }
+GAS_FLOWS = {"Same pressure drop, gas straight up (v7)": "split",
+             "2-D gas flow, also sideways (Yagi 1982, v8)": "yagi"}
 OC_PROFILES = {"Uniform": "uniform", "More coke in the centre": "centre coke", "More coke at the wall": "wall coke",
                "From the charging program (v6)": "charging"}
 DIM_LABELS = {"1D": "1-D (height)", "2D": "2-D (height × radius)"}
