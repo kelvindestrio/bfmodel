@@ -3,6 +3,11 @@
 Every improvement gets a new version number (APP_VERSION in bfcase.py). When it reaches GitHub, the build makes
 a new release with its own BlastFurnaceModel.exe, and the older versions stay downloadable under Releases.
 
+## 9.1 (2026-12-28) — gas direction arrows
+- Mesh sheet, last plot: the gas direction is now shown as short arrows over the whole furnace that lean with the gas,
+  coloured by how much they lean (red: toward the wall, blue: toward the centre, dark grey: straight up). It replaces the
+  angle colour map and shows the zig-zag through the layers, the turn in the cohesive zone and the flow around the dead zone.
+
 ## 9.0 (2026-12-28) — the Yagi grid solved in three steps: 1-D → rings → mesh
 - **Model "2-D grid, Yagi 1982" now runs three steps**, each one the start of the next:
   1. 1-D shaft + hearth (in Estimate mode it also finds the ore and coke rates);
