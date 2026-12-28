@@ -710,26 +710,14 @@ def plot_mesh_structure(fig, res):
     ax.plot(r, zz, color=TH["outline"], lw=1)
     ax.set_xlim(0, float(R[js].max()) * 1.02); ax.set_ylim(z_b, z_a); ax.set_aspect("equal"); ax.grid(False)
     ax.set_title(f"close-up {z_a:.0f}–{z_b:.0f} m: gas direction in each cell", fontsize=10); ax.set_xlabel("radius (m)")
-    # (e) gas direction arrows over the whole furnace, coloured by how much they lean (outward red, inward blue)
+    # (e) flow angle from the vertical in every cell: the zig-zag through the layers
     ax = fig.add_subplot(gs[0, 4])
-    ax.pcolormesh(X, ZZ, _mirror_cells(kind), cmap=ListedColormap(["#f4f4f4", "#f8e6d4"]), vmin=0, vmax=1, shading="flat", rasterized=True)
-    angm = np.degrees(np.arctan2(ur, uz))                                    # + outward, - inward
-    jstep = max(1, len(Z) // 24); kstep = max(1, nr // 10)
-    L = 0.6 * jstep * float(Z[1] - Z[0])                                      # arrow length (m): 60 % of the row spacing
-    qx, qz, qu, qv, qc = [], [], [], [], []
-    for j in range(jstep // 2, len(Z) - 1, jstep):
-        for k in range(kstep // 2, nr, kstep):
-            if dead[k, j]: continue
-            a_ = np.radians(angm[k, j])
-            for sgn in (1, -1):
-                qx.append(sgn * mid[k] * R[j]); qz.append(Z[j]); qu.append(sgn * np.sin(a_) * L); qv.append(-np.cos(a_) * L); qc.append(angm[k, j])
-    from matplotlib.colors import LinearSegmentedColormap
-    lean = LinearSegmentedColormap.from_list("lean", ["#1f4e9c", "#6d8fc7", "#4a4a4a", "#e08a7a", "#b2182b"])
-    q = ax.quiver(qx, qz, qu, qv, np.clip(qc, -25, 25), cmap=lean, clim=(-25, 25), angles="xy", scale_units="xy", scale=1.0,
-                  width=0.007, headwidth=3.0, headlength=2.6, headaxislength=2.3, pivot="middle")
+    angm = np.degrees(np.arctan2(ur, uz)); angm = np.where(dead, np.nan, angm)
+    im = ax.pcolormesh(X, ZZ, _mirror_cells(angm) * np.concatenate([-np.ones(nr), np.ones(nr)])[None, :], cmap="coolwarm",
+                       vmin=-20, vmax=20, shading="flat", rasterized=True)
     _dead_outline(ax, res, "#555555")
-    frame(ax, "gas direction (arrows lean with the gas)")
-    cb = fig.colorbar(q, ax=ax, shrink=0.6, pad=0.02); cb.set_label("degrees from vertical (red: to the wall, blue: to the centre)", fontsize=8)
+    frame(ax, "gas direction: angle from vertical")
+    cb = fig.colorbar(im, ax=ax, shrink=0.6, pad=0.02); cb.set_label("degrees (red: to the right, blue: to the left)", fontsize=8)
     cb.ax.tick_params(labelsize=7.5)
     fig.suptitle(f"{res['P_used'].get('name', '')}: 2-D grid model after Yagi, Takeda & Omori (1982) — mesh, burden layers, "
                  f"solid flow and gas flow", fontweight="bold", fontsize=11.5, y=0.98)
